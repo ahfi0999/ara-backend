@@ -93,3 +93,32 @@ No frontend checkout is required to install, test or run the API.
 
 Authenticated browser acceptance and real external-provider acceptance remain
 outstanding; code separation does not establish production readiness.
+
+## Lambda deployment candidate
+
+The Lambda entry point is `app.lambda_handler.handler` (Python 3.12, x86_64).
+Build a ZIP with `python scripts/package_lambda.py`; the output is
+`.runtime/lambda-backend.zip`. The builder downloads Linux wheels and includes
+only application code, dependencies and the public RDS certificate bundle.
+Install `requirements-lambda.txt` to run the adapter outside the packaged build.
+Render continues to use `requirements.txt` and Uvicorn unchanged.
+
+The backend is deployed in Mumbai as `fiona-backend-prod` with the approved
+3008 MB memory setting, a 60-second timeout and no provisioned concurrency.
+The initial 4096 MB request was rejected by the account's memory quota.
+Health and missing/invalid-token checks passed on the live Lambda function.
+The function uses a restricted production database login with verify-full TLS,
+the production Auth0 connection/audience, and an execution role limited to logs
+and production S3 object prefixes. CloudWatch logs retain 14 days.
+The current database connection uses the existing public RDS endpoint; no VPC,
+NAT Gateway or database network-rule changes were made for this deployment.
+
+This is not a completed production cutover. The production frontend is not
+connected and GitHub-to-AWS automatic deployment is not configured yet.
+
+Before production cutover, complete authenticated end-to-end database and Auth0
+verification, frontend connection, and direct-to-S3 uploads. Existing
+large multipart uploads exceed Lambda's buffered request limit. CRM's continuous
+recording worker is intentionally not started by the Lambda handler; CRM worker
+and streaming compatibility require separate deployment work. Do not route
+production users to this candidate until these checks and changes are complete.

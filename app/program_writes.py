@@ -2,7 +2,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 from sqlalchemy import select, update, func
-from .auth import require_permission
+from .auth import Principal, authenticate, require_permission
+from .direct_uploads import resolve_upload
 from .models import TrainingProgram, record
 from .orm import unit_of_work
 from .storage import upload_file, remove_stored_files
@@ -46,8 +47,11 @@ def upload_picture(picture: UploadFile) -> str:
 
 
 @router.post('', status_code=201, dependencies=[Depends(require_permission('create:training-programs'))])
-def create_program(body: Annotated[ProgramFields, Depends(fields)], picture: Annotated[UploadFile, File()]):
-    picture_url = upload_picture(picture)
+def create_program(body: Annotated[ProgramFields, Depends(fields)], picture: Annotated[UploadFile | None, File()] = None,
+        pictureTicket: Annotated[str, Form()] = '', principal: Principal = Depends(authenticate)):
+    if not pictureTicket and not picture:
+        raise HTTPException(422, 'Picture is required')
+    picture_url = resolve_upload(pictureTicket, principal, 'program-create') if pictureTicket else upload_picture(picture)
     try:
         with unit_of_work() as db:
             value = TrainingProgram(title=body.title, description=body.description, picture=picture_url,
@@ -63,7 +67,8 @@ def create_program(body: Annotated[ProgramFields, Depends(fields)], picture: Ann
 
 @router.put('/{program_id}', dependencies=[Depends(require_permission('update:training-programs'))])
 def edit_program(program_id: int, body: Annotated[ProgramFields, Depends(fields)],
-                 picture: Annotated[UploadFile | None, File()] = None):
+                 picture: Annotated[UploadFile | None, File()] = None,
+                 pictureTicket: Annotated[str, Form()] = '', principal: Principal = Depends(authenticate)):
     new_picture = None
     old_picture = None
     try:
@@ -71,8 +76,8 @@ def edit_program(program_id: int, body: Annotated[ProgramFields, Depends(fields)
             value = db.scalar(select(TrainingProgram).where(TrainingProgram.id == program_id).with_for_update())
             if value is None:
                 raise HTTPException(404, 'Training program not found')
-            if picture:
-                new_picture = upload_picture(picture)
+            if picture or pictureTicket:
+                new_picture = resolve_upload(pictureTicket, principal, 'program-edit') if pictureTicket else upload_picture(picture)
                 old_picture = value.picture
                 value.picture = new_picture
             value.title = body.title

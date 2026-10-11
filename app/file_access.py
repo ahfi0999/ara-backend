@@ -1,5 +1,6 @@
 from typing import Annotated
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from .direct_uploads import resolve_upload
 from fastapi.responses import PlainTextResponse
 from .auth import Principal, authenticate, require_permission
 from .config import get_settings
@@ -50,7 +51,12 @@ def file_url(fileUrl: str, principal: Annotated[Principal, Depends(authenticate)
 
 
 @router.post('/upload-blob', status_code=201, dependencies=[Depends(require_permission('utils:upload_files'))])
-def upload_blob(attachment: Annotated[UploadFile, File()]):
+def upload_blob(attachment: Annotated[UploadFile | None, File()] = None,
+        attachmentTicket: Annotated[str, Form()] = '', principal: Principal = Depends(authenticate)):
+    if attachmentTicket:
+        return {'url': resolve_upload(attachmentTicket, principal, 'blob')}
+    if not attachment:
+        raise HTTPException(422, 'Attachment is required')
     attachment.file.seek(0, 2)
     size = attachment.file.tell()
     attachment.file.seek(0)
