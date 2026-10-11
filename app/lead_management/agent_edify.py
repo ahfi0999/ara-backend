@@ -16,7 +16,7 @@ from .agent_reads import owned
 from .agent_actions import Structured
 from . import agent_provider,agent_context
 
-router=APIRouter(prefix='/api/lead-management/agents/edify',tags=['Lead Management assistant'])
+router=APIRouter(prefix='/api/lead-management/agents',tags=['Lead Management assistant'])
 PROMPT=Path(__file__).with_name('agent_edify_prompt.txt').read_text(encoding='utf-8')
 
 
@@ -110,7 +110,8 @@ class Question(Structured):
     sessionId:UUID|None=None
 
 
-@router.post('/ask')
+@router.post('/fiona/ask')
+@router.post('/edify/ask', include_in_schema=False)
 def ask(body:Question,user:LeadAdmin):
     # Reject someone else's session before building context or making a paid call.
     if body.sessionId:
