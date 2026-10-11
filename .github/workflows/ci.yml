@@ -47,3 +47,22 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
       - run: python -m compileall -q app
+      - name: Build deployment container
+        run: docker build --pull --tag fiona-backend:ci .
+      - name: Verify container startup without deployment secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --name fiona-ci --read-only --tmpfs /tmp \
+            --publish 127.0.0.1:8000:8000 fiona-backend:ci
+          trap 'docker logs fiona-ci; docker rm --force fiona-ci' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:8000/health/live; then
+              test "$(docker exec fiona-ci id -u)" = 10001
+              docker exec fiona-ci python -c "from pathlib import Path; assert not Path('/app/.env').exists(); assert Path('/app/certificates/rds-ap-south-1-bundle.pem').is_file()"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo 'Container did not become healthy'
+          exit 1
