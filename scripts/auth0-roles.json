@@ -1,0 +1,37 @@
+{
+  "admin": [
+    "read:users",
+    "create:users",
+    "update:users",
+    "write:project_files",
+    "read:project_files",
+    "write:resources",
+    "read:resources",
+    "view:admin_page",
+    "read:training-programs",
+    "read:my-training",
+    "create:training-programs",
+    "update:training-programs",
+    "utils:upload_files",
+    "admin:dashboards",
+    "read:app_events",
+    "read:reports",
+    "read:assigned-training",
+    "read:assigned-progress",
+    "manage:trainer-assignments"
+  ],
+  "trainee": [
+    "read:my-training",
+    "read:project_files",
+    "read:resources"
+  ],
+  "trainer": [
+    "read:assigned-training",
+    "read:assigned-progress",
+    "read:project_files",
+    "read:resources"
+  ],
+  "reporter": [
+    "read:reports"
+  ]
+}

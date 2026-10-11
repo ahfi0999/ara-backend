@@ -1,0 +1,191 @@
+{
+  "fields": {
+    "leads": [
+      {
+        "key": "name",
+        "label": "Name"
+      },
+      {
+        "key": "number",
+        "label": "Lead #"
+      },
+      {
+        "key": "phone",
+        "label": "Phone"
+      },
+      {
+        "key": "email",
+        "label": "Email"
+      },
+      {
+        "key": "city",
+        "label": "City"
+      },
+      {
+        "key": "program",
+        "label": "Program"
+      },
+      {
+        "key": "source",
+        "label": "Source"
+      },
+      {
+        "key": "advisorName",
+        "label": "Advisor"
+      },
+      {
+        "key": "stage",
+        "label": "Stage"
+      },
+      {
+        "key": "rating",
+        "label": "Rating"
+      },
+      {
+        "key": "score",
+        "label": "Score"
+      },
+      {
+        "key": "heat",
+        "label": "Heat"
+      },
+      {
+        "key": "value",
+        "label": "Price quoted"
+      },
+      {
+        "key": "nextFollowupAt",
+        "label": "Next follow-up"
+      },
+      {
+        "key": "demoAttendedAt",
+        "label": "Demo attended"
+      },
+      {
+        "key": "description",
+        "label": "Description"
+      }
+    ],
+    "learners": [
+      {
+        "key": "name",
+        "label": "Name"
+      },
+      {
+        "key": "phone",
+        "label": "Phone"
+      },
+      {
+        "key": "email",
+        "label": "Email"
+      },
+      {
+        "key": "city",
+        "label": "City"
+      },
+      {
+        "key": "primaryProgram",
+        "label": "Program"
+      },
+      {
+        "key": "primaryStatus",
+        "label": "Program status"
+      },
+      {
+        "key": "totalCourses",
+        "label": "Courses"
+      },
+      {
+        "key": "activeCourses",
+        "label": "Active courses"
+      },
+      {
+        "key": "totalBatches",
+        "label": "Batches"
+      },
+      {
+        "key": "activeBatches",
+        "label": "Active batches"
+      },
+      {
+        "key": "learnerSince",
+        "label": "Learner since"
+      }
+    ],
+    "cases": [
+      {
+        "key": "number",
+        "label": "Case #"
+      },
+      {
+        "key": "subject",
+        "label": "Subject"
+      },
+      {
+        "key": "status",
+        "label": "Status"
+      },
+      {
+        "key": "priority",
+        "label": "Priority"
+      },
+      {
+        "key": "category",
+        "label": "Category"
+      },
+      {
+        "key": "requesterName",
+        "label": "Requester"
+      },
+      {
+        "key": "requesterEmail",
+        "label": "Email"
+      },
+      {
+        "key": "requesterPhone",
+        "label": "Phone"
+      },
+      {
+        "key": "assigneeName",
+        "label": "Assignee"
+      },
+      {
+        "key": "dueAt",
+        "label": "Due"
+      },
+      {
+        "key": "createdAt",
+        "label": "Opened"
+      },
+      {
+        "key": "description",
+        "label": "Description"
+      }
+    ]
+  },
+  "defaults": {
+    "leads": [
+      "name",
+      "phone",
+      "email",
+      "program",
+      "source",
+      "advisorName"
+    ],
+    "learners": [
+      "name",
+      "phone",
+      "email",
+      "primaryProgram",
+      "primaryStatus"
+    ],
+    "cases": [
+      "number",
+      "subject",
+      "priority",
+      "category",
+      "requesterName",
+      "assigneeName"
+    ]
+  }
+}

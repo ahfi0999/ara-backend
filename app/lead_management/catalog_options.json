@@ -1,0 +1,207 @@
+{
+  "sources": [
+    {
+      "key": "web",
+      "label": "Web"
+    },
+    {
+      "key": "email",
+      "label": "Email"
+    },
+    {
+      "key": "phone",
+      "label": "Phone"
+    },
+    {
+      "key": "chat",
+      "label": "Chat"
+    },
+    {
+      "key": "web_form",
+      "label": "Web Form"
+    },
+    {
+      "key": "referral",
+      "label": "Referral"
+    },
+    {
+      "key": "paid",
+      "label": "Paid Search"
+    },
+    {
+      "key": "demo",
+      "label": "Demo"
+    },
+    {
+      "key": "organic_search",
+      "label": "Organic Search"
+    }
+  ],
+  "leadStatuses": [
+    {
+      "key": "new",
+      "label": "New"
+    },
+    {
+      "key": "contacted",
+      "label": "Contacted"
+    },
+    {
+      "key": "interested",
+      "label": "Interested"
+    },
+    {
+      "key": "demo_attended",
+      "label": "Demo Attended"
+    },
+    {
+      "key": "visiting",
+      "label": "Visiting"
+    },
+    {
+      "key": "payment_link_sent",
+      "label": "Payment Link Sent"
+    },
+    {
+      "key": "enrolled",
+      "label": "Enrolled"
+    },
+    {
+      "key": "lost_lead",
+      "label": "Lost Lead"
+    },
+    {
+      "key": "visited",
+      "label": "Visited"
+    },
+    {
+      "key": "interested_in_demo",
+      "label": "Interested in Demo"
+    },
+    {
+      "key": "advance_talk_with_trainer",
+      "label": "Advance Talk With Trainer"
+    },
+    {
+      "key": "unqualified",
+      "label": "Unqualified"
+    }
+  ],
+  "caseCategories": [
+    {
+      "key": "billing",
+      "label": "Billing"
+    },
+    {
+      "key": "technical",
+      "label": "Technical"
+    },
+    {
+      "key": "content_lms",
+      "label": "Course content"
+    },
+    {
+      "key": "onboarding",
+      "label": "Onboarding"
+    },
+    {
+      "key": "cohort_batch",
+      "label": "Cohort / Batch"
+    },
+    {
+      "key": "refund",
+      "label": "Refund"
+    },
+    {
+      "key": "certificate",
+      "label": "Certificate"
+    },
+    {
+      "key": "data_privacy",
+      "label": "Data / Privacy"
+    },
+    {
+      "key": "other",
+      "label": "Other"
+    }
+  ],
+  "casePriorities": [
+    {
+      "value": 1,
+      "label": "Urgent"
+    },
+    {
+      "value": 2,
+      "label": "High"
+    },
+    {
+      "value": 3,
+      "label": "Medium"
+    },
+    {
+      "value": 4,
+      "label": "Low"
+    }
+  ],
+  "caseStatuses": [
+    {
+      "key": "open",
+      "label": "Open"
+    },
+    {
+      "key": "in_progress",
+      "label": "In progress"
+    },
+    {
+      "key": "pending",
+      "label": "Pending"
+    },
+    {
+      "key": "resolved",
+      "label": "Resolved"
+    },
+    {
+      "key": "closed",
+      "label": "Closed"
+    },
+    {
+      "key": "cancelled",
+      "label": "Cancelled"
+    }
+  ],
+  "resolutionCodes": [
+    {
+      "key": "fixed",
+      "label": "Fixed"
+    },
+    {
+      "key": "duplicate",
+      "label": "Duplicate"
+    },
+    {
+      "key": "wont_fix",
+      "label": "Won't fix"
+    },
+    {
+      "key": "no_action",
+      "label": "No action needed"
+    }
+  ],
+  "slackEvents": [
+    {
+      "type": "lead.created",
+      "label": "Lead created",
+      "hint": "When a new lead enters the pipeline"
+    },
+    {
+      "type": "case.opened",
+      "label": "Case opened",
+      "hint": "When a support case is created"
+    },
+    {
+      "type": "case.closed",
+      "label": "Case closed",
+      "hint": "When a support case is closed"
+    }
+  ]
+}

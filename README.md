@@ -1,0 +1,95 @@
+# Fiona backend
+
+FastAPI + SQLAlchemy + PostgreSQL. This folder is an independent repository root.
+No Node.js, Next.js source, frontend folder, or Prisma runtime is required.
+
+## Run locally
+
+Use Python 3.12. From this directory:
+
+```sh
+python -m venv .venv
+# Windows PowerShell:
+.venv/Scripts/python -m pip install -r requirements-dev.txt
+Copy-Item .env.example .env
+.venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+On Linux/macOS use `.venv/bin/python` and `cp .env.example .env`.
+API docs: http://127.0.0.1:8000/docs. Health: `/health/live`.
+Use a reachable bind address and your deployment's network controls when frontend
+and backend run on different hosts. Configure frontend FASTAPI_INTERNAL_URL accordingly.
+
+Configure AUTH0_ISSUER and AUTH0_AUDIENCE to match the frontend's Auth0 API.
+The API verifies bearer-token signatures, issuer, audience and permissions itself.
+AUTH0_MANAGEMENT_CLIENT_ID/SECRET belong here for user/role administration.
+AUTH0_CLIENT_ID is the web application's public ID used for password-reset requests;
+the backend does not need its web login client secret or Next.js session secret.
+
+## Data and business logic
+
+- `app/main.py`: FastAPI application and router registration.
+- `app/*.py`: LMS APIs, authorization, enrollment, users, reporting and integrations.
+- `app/lead_management/`: CRM APIs, agents, integrations and scheduled jobs.
+- `app/models.py`: SQLAlchemy ORM models for the existing LMS schema.
+- `app/orm.py`: SQLAlchemy engine and ORM session/transaction management.
+- `app/database.py`: SQLAlchemy Core adapter for parameterized aggregate/report SQL.
+- `app/lead_management/database.py`: separate SQLAlchemy engine and tenant transactions.
+
+LMS_DATABASE_URL and LEAD_MANAGEMENT_APP_DATABASE_URL point to the existing,
+provisioned PostgreSQL databases. They can share an RDS instance with separate
+databases. CRM requires a restricted role without SUPERUSER/BYPASSRLS and the
+configured tenant. Never use a database owner's credentials for CRM requests.
+
+This repository currently targets the existing schemas; it does not yet provide
+an automated bootstrap for empty databases. Obtain the approved schema/database
+from the database owner. Do not use SQLAlchemy create_all as a migration substitute.
+For RDS verify-full TLS, `certificates/rds-ap-south-1-bundle.pem` is a public CA bundle.
+Set sslrootcert in each local database URL to its path on that machine. Never copy
+a colleague's absolute Windows path. Database network access must be configured separately.
+
+## Providers and scheduled work
+
+All database, AWS, Auth0 Management, mail, AI and messaging credentials live only
+in this repository's local .env or deployment secret store. .env.example lists names
+without credentials. Missing provider credentials keep those integrations unavailable.
+LEAD_MANAGEMENT_WEB_APP_URL and provider redirect URIs must use the frontend origin.
+
+Configure your backend scheduler to call these endpoints with
+`Authorization: Bearer <CRON_SECRET>` (jobs reject missing/invalid secrets):
+
+| Path | Existing schedule |
+| --- | --- |
+| /api/lead-management/cron/campaigns | Every minute |
+| /api/lead-management/cron/gmail | Every 5 minutes |
+| /api/lead-management/cron/dedup | Every 6 hours |
+
+Do not enable duplicate schedulers. Frontend legacy cron paths only forward HTTP;
+the frontend no longer configures Vercel cron or stores the scheduler secret.
+Jobs can send real messages; configure providers and approvals before enabling them.
+
+Auth0 role provisioning is a backend operation:
+
+```sh
+.venv/Scripts/python scripts/setup_auth0.py
+```
+
+Default is an offline preview. Applying requires explicit
+`--apply --tenant your-tenant.auth0.com --resource-id API_RESOURCE_ID` and authorized
+Management API credentials. It reconciles the four LMS roles while preserving
+permissions for unrelated APIs. Assign the initial admin separately in Auth0.
+
+## Validate and share
+
+```sh
+.venv/Scripts/python -m pytest -q
+```
+
+Unit tests mock providers. Scripts named check_* are additional migration/integration
+checks; read them and configure a disposable or approved test database before running.
+Create the repository from this folder only. Commit app, tests, scripts, requirements,
+.env.example and the public CA. Never commit .env, .venv, .runtime, caches or logs.
+No frontend checkout is required to install, test or run the API.
+
+Authenticated browser acceptance and real external-provider acceptance remain
+outstanding; code separation does not establish production readiness.

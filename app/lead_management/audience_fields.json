@@ -1,0 +1,98 @@
+{
+  "name": {
+    "expr": "p.name",
+    "kind": "text"
+  },
+  "email": {
+    "expr": "p.email",
+    "kind": "text"
+  },
+  "phone": {
+    "expr": "p.phone",
+    "kind": "text"
+  },
+  "city": {
+    "expr": "p.city",
+    "kind": "text"
+  },
+  "number": {
+    "expr": "wi.number",
+    "kind": "text"
+  },
+  "program": {
+    "expr": "l.program",
+    "kind": "text"
+  },
+  "source": {
+    "expr": "l.source",
+    "kind": "text"
+  },
+  "sourceLabel": {
+    "expr": "l.source_label",
+    "kind": "text"
+  },
+  "stage": {
+    "expr": "l.stage",
+    "kind": "enum"
+  },
+  "stageLabel": {
+    "expr": "l.stage_label",
+    "kind": "text"
+  },
+  "heat": {
+    "expr": "l.heat",
+    "kind": "enum"
+  },
+  "rating": {
+    "expr": "l.rating",
+    "kind": "enum"
+  },
+  "score": {
+    "expr": "l.score",
+    "kind": "number"
+  },
+  "value": {
+    "expr": "l.value",
+    "kind": "number"
+  },
+  "feePaid": {
+    "expr": "l.fee_paid",
+    "kind": "number"
+  },
+  "feeDue": {
+    "expr": "l.fee_due",
+    "kind": "number"
+  },
+  "leadStatus": {
+    "expr": "l.lead_status",
+    "kind": "text"
+  },
+  "deliveryMode": {
+    "expr": "l.delivery_mode",
+    "kind": "text"
+  },
+  "nextFollowupAt": {
+    "expr": "l.next_followup_at",
+    "kind": "date"
+  },
+  "demoAttendedAt": {
+    "expr": "l.demo_attended_at",
+    "kind": "date"
+  },
+  "visitedDate": {
+    "expr": "l.visited_date",
+    "kind": "date"
+  },
+  "visitingDate": {
+    "expr": "l.visiting_date",
+    "kind": "date"
+  },
+  "registeredDate": {
+    "expr": "l.registered_date",
+    "kind": "date"
+  },
+  "createdAt": {
+    "expr": "wi.created_at",
+    "kind": "date"
+  }
+}

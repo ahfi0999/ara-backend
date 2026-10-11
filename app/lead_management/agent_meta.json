@@ -1,0 +1,98 @@
+{
+  "edify": {
+    "status": "live",
+    "capabilities": [
+      "ask"
+    ],
+    "glyph": "blue",
+    "iconKey": "spark",
+    "desc": "On-page chat assistant. Knows leads, learners, cases, batches, programs, users — and can suggest actions like drafting outreach or running a forecast.",
+    "metricLabel": "questions answered",
+    "rightPill": "ask anything"
+  },
+  "outreach": {
+    "status": "live",
+    "capabilities": [
+      "draft-for-one"
+    ],
+    "glyph": "blue",
+    "iconKey": "spark",
+    "desc": "Drafts personalised follow-up emails from each lead's timeline, signals, and rating. Drafts wait for human approval before they send.",
+    "metricLabel": "drafts queued",
+    "rightPill": "supervised"
+  },
+  "scoring": {
+    "status": "live",
+    "capabilities": [
+      "score-one",
+      "score-all"
+    ],
+    "glyph": "blue",
+    "iconKey": "star",
+    "desc": "Re-scores leads on intent, fit, and urgency using profile, payment trail, advisor notes, recent activity, and human rating. Writes back score + signals.",
+    "metricLabel": "leads scored",
+    "rightPill": "live"
+  },
+  "nba": {
+    "status": "live",
+    "capabilities": [
+      "suggest-for-one"
+    ],
+    "glyph": "blue",
+    "iconKey": "star",
+    "desc": "Picks the single most leveraged action for a lead. Action respects the rating: cold → light nurture, hot → close-the-deal, enrolled → ask for referral.",
+    "metricLabel": "suggestions made",
+    "rightPill": "on demand"
+  },
+  "scheduler": {
+    "status": "stub",
+    "phase": "Phase E",
+    "missing": "Calendar booking + WhatsApp confirmation",
+    "glyph": "blue",
+    "iconKey": "clock",
+    "desc": "Will find demo slots that fit each lead's timezone, book them, and send calendar invites with the right advisor.",
+    "metricLabel": "demos booked",
+    "rightPill": "coming soon"
+  },
+  "forecast": {
+    "status": "live",
+    "capabilities": [
+      "run-snapshot"
+    ],
+    "glyph": "blue",
+    "iconKey": "chart",
+    "desc": "Projects weighted pipeline + revenue, flags risks (silent leads, overdue fees), and picks 3-5 priority leads to work first.",
+    "metricLabel": "weighted pipeline",
+    "rightPill": "on demand"
+  },
+  "triage": {
+    "status": "stub",
+    "phase": "Phase F",
+    "missing": "Inbound channel intake (WhatsApp / email) + service-case routing",
+    "glyph": "blue",
+    "iconKey": "spark",
+    "desc": "Will classify inbound messages across WhatsApp, email and call transcripts into service cases, and route to the right rep.",
+    "metricLabel": "cases routed",
+    "rightPill": "coming soon"
+  },
+  "onboarding": {
+    "status": "stub",
+    "phase": "Phase F",
+    "missing": "Enrolment-to-learner step tracking + nudges",
+    "glyph": "blue",
+    "iconKey": "spark",
+    "desc": "Will track every enrolled learner through onboarding milestones — payments, course access, schedule confirmations — and nudge when steps stall.",
+    "metricLabel": "learners onboarded",
+    "rightPill": "coming soon"
+  },
+  "_fallback": {
+    "status": "stub",
+    "phase": "TBD",
+    "missing": "Not yet specified.",
+    "glyph": "blue",
+    "iconKey": "star",
+    "desc": "Agent metadata not yet defined.",
+    "metricLabel": "runs",
+    "rightPill": "—"
+  }
+}
