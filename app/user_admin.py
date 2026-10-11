@@ -254,10 +254,10 @@ def remove_lms_profile(user_id):
     with unit_of_work() as db:
         db.execute(text('UPDATE "TrainingProgram" SET users=array_remove(users,:id) WHERE :id = ANY(users)'), {'id': user_id})
         # Remove dependent LMS records before removing the identity mirror.
-        for table in ('"TrainingCertificate"', '"TopicProgress"', '"Enrollment"',
-                      '"TrainerProgramAssignment"', '"TrainerBatchAssignment"',
-                      '"TrainerProfile"', '"AppEvent"'):
+        for table in ('"TrainingCertificate"', '"TopicProgress"', '"Enrollment"', '"TrainerProfile"', '"AppEvent"'):
             db.execute(text(f'DELETE FROM {table} WHERE "userId"=:id'), {'id': user_id})
+        db.execute(text('DELETE FROM "TrainerProgramAssignment" WHERE "trainerId"=:id'), {'id': user_id})
+        db.execute(text('DELETE FROM "TrainerBatchAssignment" WHERE "trainerId"=:id'), {'id': user_id})
         db.execute(text('UPDATE "CRM" SET "userId"=NULL WHERE "userId"=:id'), {'id': user_id})
         db.execute(text('DELETE FROM "User" WHERE id=:id'), {'id': user_id})
 
@@ -267,7 +267,13 @@ def delete_user(user_id: Annotated[str, Path(min_length=1, max_length=255)],
                 principal: Annotated[Principal, Depends(authenticate)]):
     if principal.subject == user_id:
         raise HTTPException(400, 'You cannot delete your own administrator account')
-    management_write('DELETE', 'users/' + quote(user_id, safe=''))
+    try:
+        management_write('DELETE', 'users/' + quote(user_id, safe=''))
+    except HTTPException as error:
+        # Auth0 may have completed the delete before a local cleanup failure.
+        # Make the retry idempotent so the LMS mirror can still be removed.
+        if error.status_code != 404:
+            raise
     remove_lms_profile(user_id)
     return {'result': 'success', 'message': 'User deleted from Auth0 and the LMS'}
 
