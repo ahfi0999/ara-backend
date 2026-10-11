@@ -52,6 +52,10 @@ def account_status(blocked, roles, enrollment=None, trainer_active=False):
         return 'Blocked'
     enrollment = enrollment or {}
     if 'trainee' in roles:
+        if enrollment.get('identityBlocked') or (enrollment.get('expired') and not enrollment.get('current')):
+            return 'Blocked'
+        if enrollment.get('manualHold'):
+            return 'Inactive'
         if enrollment.get('active'):
             return 'Active'
         if enrollment.get('total', 0) > 0 and enrollment.get('completed') == enrollment['total']:
@@ -65,10 +69,16 @@ def account_status(blocked, roles, enrollment=None, trainer_active=False):
 def status_facts(db, ids):
     enrollments = db.execute('''SELECT "userId", count(*) AS total,
         count(*) FILTER (WHERE status='COMPLETED') AS completed,
-        bool_or(status='ACTIVE' AND ("expiresAt" IS NULL OR "expiresAt">now())) AS active
+        bool_or(status='ACTIVE' AND ("expiresAt" IS NULL OR "expiresAt">now())) AS active,
+        bool_or(status IN ('ACTIVE','COMPLETED') AND ("expiresAt" IS NULL OR "expiresAt">now())) AS current,
+        bool_or(status='EXPIRED' OR (status IN ('ACTIVE','COMPLETED') AND "expiresAt"<=now())) AS expired
         FROM "Enrollment" WHERE "userId"=ANY(%s) GROUP BY "userId"''', (ids,)).fetchall()
     profiles = db.execute('SELECT "userId",active FROM "TrainerProfile" WHERE "userId"=ANY(%s)', (ids,)).fetchall()
-    return {e['userId']: e for e in enrollments}, {p['userId']: p['active'] for p in profiles}
+    facts = {e['userId']: e for e in enrollments}
+    for state in db.execute('''SELECT "userId","manualHold","identityBlocked" FROM "TraineeAccessState"
+        WHERE "userId"=ANY(%s)''', (ids,)).fetchall():
+        facts.setdefault(state['userId'], {}).update(state)
+    return facts, {p['userId']: p['active'] for p in profiles}
 
 
 def identity_users():

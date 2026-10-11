@@ -11,6 +11,7 @@ from .identity_admin import management_get, management_patch, management_write, 
 from .models import User
 from .orm import unit_of_work
 from .config import get_settings
+from .trainee_access import TraineeProfile
 
 router = APIRouter(prefix='/api/lms/users', tags=['Users and roles'])
 LMS_ROLES = {'admin', 'trainee', 'trainer', 'reporter'}
@@ -122,7 +123,14 @@ class BlockBody(BaseModel):
 
 @router.post('/block', dependencies=[Depends(require_permission('admin:dashboards'))])
 def block(body: BlockBody):
-    management_patch('users/' + quote(body.userId, safe=''), {'blocked': body.blocked})
+    from .database import lms_connection
+    # Persist the block in the same transaction as the identity operation so
+    # existing LMS sessions cannot continue reading course content after blocking.
+    with lms_connection() as db:
+        db.execute('''INSERT INTO "TraineeAccessState" ("userId","identityBlocked") VALUES (%s,%s)
+            ON CONFLICT ("userId") DO UPDATE SET "identityBlocked"=EXCLUDED."identityBlocked","updatedAt"=now()''',
+            (body.userId, body.blocked))
+        management_patch('users/' + quote(body.userId, safe=''), {'blocked': body.blocked})
     return {'result': 'success', 'blocked': body.blocked}
 
 
@@ -239,6 +247,7 @@ def update_user(body: UpdateBody, user_id: Annotated[str, Path(min_length=1, max
 
 def remove_lms_profile(user_id):
     with unit_of_work() as db:
+        db.execute(text('DELETE FROM "TraineeAccessState" WHERE "userId"=:id'), {'id': user_id})
         db.execute(text('UPDATE "TrainingProgram" SET users=array_remove(users,:id) WHERE :id = ANY(users)'), {'id': user_id})
         # Remove dependent LMS records before removing the identity mirror.
         for table in ('"TrainingCertificate"', '"TopicProgress"', '"Enrollment"', '"TrainerProfile"', '"AppEvent"'):
@@ -271,6 +280,7 @@ class CreateBody(BaseModel):
     password: str = Field(min_length=8, max_length=128, repr=False)
     name: str = Field(min_length=1, max_length=200)
     roleId: str = Field(min_length=1, max_length=255)
+    profile: TraineeProfile | None = None
 
     @field_validator('email')
     @classmethod
@@ -283,11 +293,18 @@ class CreateBody(BaseModel):
 @router.post('/create', dependencies=[Depends(require_permission('create:users'))])
 def create_user(body: CreateBody):
     name = selected_role(body.roleId)
+    if name == 'trainee' and body.profile is None:
+        raise HTTPException(422, 'Complete the required trainee profile fields')
+    display_name = f'{body.profile.firstName} {body.profile.lastName}' if name == 'trainee' else body.name
     user = management_write('POST', 'users', {'email': body.email, 'password': body.password,
-        'name': body.name, 'email_verified': True, 'connection': get_settings().auth0_db_connection_name})
+        'name': display_name, 'email_verified': True, 'connection': get_settings().auth0_db_connection_name})
     user_id = user['user_id']
     management_write('POST', 'users/' + quote(user_id, safe='') + '/roles', {'roles': [body.roleId]})
     with unit_of_work() as db:
-        sync_role(db, user_id, {'name': body.name, 'email': body.email}, name)
+        sync_role(db, user_id, {'name': display_name, 'email': body.email}, name)
+        if name == 'trainee':
+            db.execute(text('''INSERT INTO "TraineeAccessState" ("userId",profile) VALUES (:id,CAST(:profile AS jsonb))
+                ON CONFLICT ("userId") DO UPDATE SET profile=EXCLUDED.profile,"updatedAt"=now()'''),
+                {'id': user_id, 'profile': body.profile.model_dump_json()})
         trainee_id = db.get(User, user_id).traineeId
-    return {'result': 'success', 'traineeId': trainee_id if name == 'trainee' else None}
+    return {'result': 'success', 'userId': user_id, 'traineeId': trainee_id if name == 'trainee' else None}

@@ -20,6 +20,9 @@ def overview():
     start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     end = start.replace(year=start.year + 1, month=1) if start.month == 12 else start.replace(month=start.month + 1)
     with lms_connection() as db:
+        held = {r['userId'] for r in db.execute('''SELECT "userId" FROM "TraineeAccessState"
+            WHERE "manualHold" OR "identityBlocked"''').fetchall()}
+        eligible = [uid for uid in eligible if uid not in held]
         trainees = db.execute('''SELECT
             count(DISTINCT "userId") FILTER (WHERE "userId"=ANY(%s::text[])
                 AND status='ACTIVE' AND ("expiresAt" IS NULL OR "expiresAt">%s)) AS active,

@@ -19,6 +19,7 @@ def db(monkeypatch):
         transaction = connection.begin()
         try:
             for sql in [
+                'CREATE TEMP TABLE "TraineeAccessState" ("userId" text,"manualHold" boolean,"identityBlocked" boolean) ON COMMIT DROP',
                 'CREATE TEMP TABLE "Enrollment" ("userId" text, "trainingProgramId" int, status text, "enrolledAt" timestamptz, "expiresAt" timestamptz) ON COMMIT DROP',
                 'CREATE TEMP TABLE "TrainingProgram" (id int, archived boolean) ON COMMIT DROP',
                 'CREATE TEMP TABLE "TrainingBatch" (status text) ON COMMIT DROP',

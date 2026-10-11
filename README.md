@@ -81,6 +81,49 @@ permissions for unrelated APIs. Assign the initial admin separately in Auth0.
 
 ## Validate and share
 
+## Trainee profiles and access management
+
+Apply the additive migration before deploying this version (never run schema
+creation at application startup). For the approved development database:
+
+```powershell
+.venv/Scripts/python scripts/migrate_trainee_access.py --apply --database fionalms_dev
+```
+
+The default invocation without `--apply` previews the SQL. It adds
+`TraineeAccessState` and `TraineeAccessAudit`; existing IDs, dates and enrollments
+are not rewritten. Apply the reviewed SQL separately through the database owner's
+deployment process for other environments.
+
+Admin APIs under `/api/lms/admin/trainee-management` support mandatory demographic
+profiles, course enrollment, course-scoped batch placement, renewal and manual
+access holds. New enrollments (including bulk and CRM onboarding) expire six
+calendar months later, clamping month-end dates. Admin date inputs use UTC;
+expiry is exclusive at 00:00 UTC on the chosen date. Existing unlimited enrollments
+stay unlimited. Renewal preserves progress and does not remove holds or Auth0 blocks.
+
+Policy precedence: identity block / no remaining current access after expiry →
+Blocked; manual hold → Inactive; current active enrollment → Active; existing
+all-enrollments-completed rule → Completed; otherwise Inactive. An expired course
+does not block a different current course. Expiry is evaluated on reads, without a
+scheduled job or automatically changing Auth0 login access. Completed business
+semantics remain provisional. Payment due dates never automatically apply holds.
+
+LMS block actions also record a local denial so existing tokens cannot read course
+content. Auth0-console changes alone do not update this local record; use the LMS
+block/unblock action for immediate LMS-session enforcement. Previously delivered
+video URLs and signed file URLs cannot be recalled; hosting restrictions remain necessary.
+Profile details are not copied into the audit log. Audit retention requires the
+deployment owner's privacy policy; deleting a user removes profile/access-state
+records but preserves the administrator action history.
+
+Focused tests use temporary PostgreSQL tables and rollback all test data:
+
+```powershell
+$env:DASHBOARD_DB_TESTS='1'
+.venv/Scripts/python -m pytest tests/test_trainee_management.py tests/test_user_status_db.py tests/test_dashboard_overview.py -q
+```
+
 ```sh
 .venv/Scripts/python -m pytest -q
 ```

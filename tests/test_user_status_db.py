@@ -10,6 +10,7 @@ def test_enrollment_expiry_and_completion():
     with engine().connect() as connection:
         transaction = connection.begin()
         try:
+            connection.exec_driver_sql('CREATE TEMP TABLE "TraineeAccessState" ("userId" text,"manualHold" boolean,"identityBlocked" boolean) ON COMMIT DROP')
             connection.exec_driver_sql('CREATE TEMP TABLE "Enrollment" ("userId" text,status text,"expiresAt" timestamptz) ON COMMIT DROP')
             connection.exec_driver_sql('CREATE TEMP TABLE "TrainerProfile" ("userId" text,active boolean) ON COMMIT DROP')
             connection.exec_driver_sql('''INSERT INTO "Enrollment" VALUES
@@ -22,8 +23,8 @@ def test_enrollment_expiry_and_completion():
             ids = ['expired', 'boundary', 'future', 'unlimited', 'complete', 'mixed', 'partial', 'trainer']
             facts, profiles = status_facts(CoreConnection(connection), ids)
             statuses = {uid: account_status(False, ['trainee'], facts.get(uid)) for uid in ids}
-            assert statuses == {'expired': 'Inactive', 'boundary': 'Inactive', 'future': 'Active',
-                'unlimited': 'Active', 'complete': 'Completed', 'mixed': 'Active', 'partial': 'Inactive', 'trainer': 'Inactive'}
+            assert statuses == {'expired': 'Blocked', 'boundary': 'Blocked', 'future': 'Active',
+                'unlimited': 'Active', 'complete': 'Blocked', 'mixed': 'Active', 'partial': 'Inactive', 'trainer': 'Inactive'}
             assert profiles['trainer'] is True
         finally:
             transaction.rollback()
@@ -40,6 +41,7 @@ def test_trainee_endpoint_returns_shared_statuses(monkeypatch):
         transaction = connection.begin()
         try:
             for statement in [
+                'CREATE TEMP TABLE "TraineeAccessState" ("userId" text,"manualHold" boolean,"identityBlocked" boolean) ON COMMIT DROP',
                 'CREATE TEMP SEQUENCE trainee_id_sequence',
                 'CREATE TEMP TABLE "User" (id text PRIMARY KEY,name text,email text,"traineeId" text) ON COMMIT DROP',
                 'CREATE TEMP TABLE "Enrollment" ("userId" text,status text,"expiresAt" timestamptz,"progressPct" int) ON COMMIT DROP',

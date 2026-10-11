@@ -35,4 +35,5 @@ def trainees():
         facts, _ = status_facts(db, [u['id'] for u in users])
         for row in rows:
             row['status'] = account_status(row['id'] in blocked, ['trainee'], facts.get(row['id']))
+            row['identityBlocked'] = row['id'] in blocked or bool((facts.get(row['id']) or {}).get('identityBlocked'))
         return rows

@@ -2,6 +2,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from .auth import Principal, authenticate, require_permission
 from .database import lms_connection
+from .trainee_access import access_restricted
 
 router = APIRouter(prefix='/api/lms/training-programs', tags=['Training content'])
 
@@ -25,6 +26,8 @@ def certificate_options(principal: Annotated[Principal, Depends(require_permissi
 def can_read_program(db, principal: Principal, program_id: int):
     if 'admin:dashboards' in principal.permissions:
         return True
+    if access_restricted(db, principal.subject):
+        return False
     if not db.execute('SELECT 1 FROM "TrainingProgram" WHERE id=%s AND NOT archived', (program_id,)).fetchone():
         return False
     if 'read:assigned-training' in principal.permissions:

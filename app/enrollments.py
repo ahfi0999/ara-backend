@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from .auth import Principal, require_permission
 from .identity_admin import management_get
 from .models import AppEvent, Enrollment, TrainingProgram, User, record
+from .trainee_access import six_months
 from .orm import unit_of_work
 
 router = APIRouter(prefix='/api/lms/training-programs', tags=['Enrollments'])
@@ -123,11 +124,12 @@ def bulk_enroll(program_id: int, body: Annotated[str | list[str], Body()],
                 continue
             program.users = list(dict.fromkeys([*(program.users or []), user_id]))
             if enrollment is None:
-                db.add(Enrollment(userId=user_id, trainingProgramId=program_id, enrolledBy=principal.subject))
+                db.add(Enrollment(userId=user_id, trainingProgramId=program_id, enrolledBy=principal.subject,
+                    expiresAt=six_months(datetime.utcnow())))
             else:
                 # Regranting access clears stale expiry without deleting history.
                 enrollment.status = 'COMPLETED' if enrollment.completedAt else 'ACTIVE'
-                enrollment.expiresAt = None
+                enrollment.expiresAt = six_months(datetime.utcnow())
                 enrollment.enrolledBy = principal.subject
             db.execute(insert(User).values(id=user_id, name=user.get('name') or email, email=email)
                 .on_conflict_do_nothing(index_elements=[User.id]))
