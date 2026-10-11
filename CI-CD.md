@@ -15,9 +15,11 @@ Checks run on pushes and pull requests to all three branches. The promotion chec
 
 Backend: Render Dev and QA services follow their matching branches. Configure Auto-Deploy as "After CI Checks Pass". Render handles deployment after successful GitHub checks; a push does not promote code to the next environment.
 
-Frontend: the deployment job runs after frontend checks on Dev and QA pushes. Repository variable `VERCEL_CD_ENABLED=true` enables it. Each GitHub environment (`dev`, `qa`) needs variables `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` and secret `VERCEL_TOKEN`. Each project uses its own saved Vercel environment variables. Vercel's `--prod` flag publishes the stable URL of that Dev/QA project; it does not deploy the real production environment.
+Frontend: native Vercel GitHub integration deploys `dev`, `qa`, and `main` to the Fiona Dev, QA, and Prod projects respectively. Each project uses its own saved environment variables. The older token-based Actions deployment stays disabled (`VERCEL_CD_ENABLED` is not true); native integration needs no Vercel token in GitHub. Vercel builds independently of Actions; branch protections gate QA/Main merges.
 
-Main currently runs checks only. Production hosting and deployment must be configured before Main can release to users.
+Backend Main: Backend CI deploys `fiona-backend-prod` in AWS Mumbai after both required jobs succeed. GitHub obtains short-lived AWS credentials through OIDC, restricted to this repository's `main` branch. The role can read/update only this function's code; it cannot change configuration, secrets, IAM roles or databases. The existing 3008 MB setting stays unchanged. A manual Backend CI run on Main can retry deployment.
+
+The deployment checks the uploaded package digest, public health and rejection of unauthenticated API calls. Verification failure restores the previous package and fails the workflow. Frontend and backend deployment are independent, so releases must retain API compatibility. Production administrator setup and authenticated application acceptance are separate from pipeline verification.
 
 Never commit .env files or cloud tokens. PR checks use placeholder authentication settings and require no deployment secrets. Keep environment databases, Auth0 connections, and storage prefixes separate.
 
