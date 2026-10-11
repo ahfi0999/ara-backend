@@ -1,0 +1,96 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [dev, qa, main]
+  pull_request:
+    branches: [dev, qa, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  promotion:
+    name: Promotion policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate promotion source
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+          SOURCE: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [[ "$EVENT" == pull_request && "$BASE" == qa ]]; then
+            [[ "$HEAD" == dev && "$SOURCE" == "$REPO" ]] || { echo 'Promote dev to qa using a pull request.'; exit 1; }
+          elif [[ "$EVENT" == pull_request && "$BASE" == main ]]; then
+            [[ "$HEAD" == qa && "$SOURCE" == "$REPO" ]] || { echo 'Promote qa to main using a pull request.'; exit 1; }
+          fi
+  test:
+    name: Backend checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+      - run: python -m compileall -q app
+      - name: Build deployment container
+        run: docker build --pull --tag fiona-backend:ci .
+      - name: Verify container startup without deployment secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --name fiona-ci --read-only --tmpfs /tmp \
+            --publish 127.0.0.1:8000:8000 fiona-backend:ci
+          trap 'docker logs fiona-ci; docker rm --force fiona-ci' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent http://127.0.0.1:8000/health/live; then
+              test "$(docker exec fiona-ci id -u)" = 10001
+              docker exec fiona-ci python -c "from pathlib import Path; assert not Path('/app/.env').exists(); assert Path('/app/certificates/rds-ap-south-1-bundle.pem').is_file()"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo 'Container did not become healthy'
+          exit 1
+  deploy:
+    name: Deploy production Lambda
+    needs: [promotion, test]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Package tested source
+        run: python scripts/package_lambda.py
+      - name: Assume production deployment role
+        uses: aws-actions/configure-aws-credentials@0abf1f82f0412ad4b6e7afed9156d7b8ce79f830
+        with:
+          role-to-assume: arn:aws:iam::392527209678:role/fiona-github-production-deploy
+          aws-region: ap-south-1
+          allowed-account-ids: '392527209678'
+          role-session-name: github-${{ github.run_id }}
+      - name: Deploy and verify; restore previous code on failure
+        run: python scripts/deploy_lambda.py

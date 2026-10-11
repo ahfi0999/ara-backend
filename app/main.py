@@ -127,6 +127,8 @@ app.include_router(enrollments_router)
 app.include_router(attachments_router)
 app.include_router(profile_router)
 app.include_router(file_access_router)
+from .direct_uploads import router as direct_uploads_router
+app.include_router(direct_uploads_router)
 app.include_router(user_admin_router)
 app.include_router(email_admin_router)
 app.include_router(mail_router)

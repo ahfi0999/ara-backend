@@ -136,3 +136,44 @@ No frontend checkout is required to install, test or run the API.
 
 Authenticated browser acceptance and real external-provider acceptance remain
 outstanding; code separation does not establish production readiness.
+
+## Production Lambda deployment
+
+The Lambda entry point is `app.lambda_handler.handler` (Python 3.12, x86_64).
+Build a ZIP with `python scripts/package_lambda.py`; the output is
+`.runtime/lambda-backend.zip`. The builder downloads Linux wheels and includes
+only application code, dependencies and the public RDS certificate bundle.
+Install `requirements-lambda.txt` to run the adapter outside the packaged build.
+Render continues to use `requirements.txt` and Uvicorn unchanged.
+
+The backend is deployed in Mumbai as `fiona-backend-prod` with the approved
+3008 MB memory setting, a 60-second timeout and no provisioned concurrency.
+The initial 4096 MB request was rejected by the account's memory quota.
+Health and missing/invalid-token checks passed on the live Lambda function.
+The function uses a restricted production database login with verify-full TLS,
+the production Auth0 connection/audience, and an execution role limited to logs
+and production S3 object prefixes. CloudWatch logs retain 14 days.
+The current database connection uses the existing public RDS endpoint; no VPC,
+NAT Gateway or database network-rule changes were made for this deployment.
+
+The production frontend is `https://fiona-frontend-prod.vercel.app`. File uploads
+use authorized direct-to-S3 POSTs followed by backend verification; file bytes
+do not pass through Lambda's buffered request body.
+
+Promote changes with pull requests: `dev` -> `qa` -> `main`. Render deploys Dev
+and QA after checks pass. On main, Backend CI runs tests and the container smoke
+check, packages that commit, and deploys Lambda using short-lived GitHub OIDC
+credentials. The AWS role trusts only this repository's main branch and permits
+code updates on `fiona-backend-prod` only. No AWS access keys are stored in GitHub.
+Deployment verifies the package digest, health endpoint, and unauthenticated
+access rejection. Failed verification restores the previous code. Configuration,
+secrets, memory, database schema and IAM permissions are not changed by CI.
+To retry the current main release, run Backend CI manually on main in Actions.
+
+Vercel independently deploys frontend branches to their corresponding projects.
+Frontend and backend releases are not atomic; keep API changes backward compatible.
+Database migrations are separate, reviewed operations, not automatic CI steps.
+
+The first production administrator and authenticated end-to-end database/Auth0
+acceptance remain outstanding. CRM's continuous recording worker is intentionally
+not started by Lambda; CRM worker and streaming compatibility remain separate work.

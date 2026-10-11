@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     aws_secret_access_key: str = ''
     aws_session_token: str = ''
     mode: str = 'production'
+    upload_ticket_secret: str = ''
     resend_api_key: str = ''
     email_from: str = ''
     zoom_client_id: str = ''

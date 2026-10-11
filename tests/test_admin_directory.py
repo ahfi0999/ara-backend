@@ -69,12 +69,16 @@ def test_identity_snapshot_reused_and_invalidated(monkeypatch):
 
 def test_identity_writes_invalidate_but_reads_do_not(monkeypatch):
     from app import identity_admin
+    from types import SimpleNamespace
     import httpx
     calls = []
-    response = httpx.Response(200, json={}, request=httpx.Request('GET', 'https://example.test'))
+    response = httpx.Response(200, json={'user_id': 'test', 'identities': [
+        {'connection': 'Test-Users'}]}, request=httpx.Request('GET', 'https://example.test'))
+    monkeypatch.setattr(identity_admin, 'get_settings', lambda: SimpleNamespace(
+        auth0_issuer='https://example.test', auth0_db_connection_name='Test-Users'))
     monkeypatch.setattr(identity_admin, 'management_token', lambda: 'test-only')
     monkeypatch.setattr(user_directory, 'clear_identity_cache', lambda: calls.append('invalidate'))
-    monkeypatch.setattr(identity_admin.httpx, 'get', lambda *a, **kw: response)
+    monkeypatch.setattr(identity_admin._http, 'get', lambda *a, **kw: response)
     monkeypatch.setattr(identity_admin.httpx, 'patch', lambda *a, **kw: response)
     monkeypatch.setattr(identity_admin.httpx, 'request', lambda *a, **kw: response)
     identity_admin.management_get('users', {})
