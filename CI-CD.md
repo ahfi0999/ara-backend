@@ -25,5 +25,4 @@ Never commit .env files or cloud tokens. PR checks use placeholder authenticatio
 
 Open the failed Actions run and fix the reported test/build issue before promotion. For an application regression, revert the relevant commit through a pull request and deploy the revert. A code rollback does not undo database migrations; schema changes need a separately reviewed, backwards-compatible migration plan.
 
-This workflow bootstrap installs automation on the three branches without promoting unrelated application changes.
-
+The initial rollout uses normal Dev-to-QA and QA-to-Main pull requests, including the application changes on those branches. Review their diffs before merging; installing CI does not by itself approve a production release.
