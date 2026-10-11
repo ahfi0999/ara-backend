@@ -8,7 +8,9 @@ from app import identity_admin as identity
 @pytest.fixture(autouse=True)
 def settings():
     with patch.object(identity, 'get_settings', return_value=SimpleNamespace(
-        auth0_db_connection_name='Fiona-QA-Users', auth0_audience='qa-api')):
+        auth0_db_connection_name='Fiona-QA-Users', auth0_audience='qa-api',
+        auth0_issuer='https://tenant.test', auth0_management_client_id='qa-client')):
+        identity._directory_cache.clear()
         yield
 
 
@@ -84,3 +86,27 @@ def test_create_in_foreign_connection_rejected():
         with pytest.raises(HTTPException):
             identity.management_write('POST', 'users', {'connection': 'Dev'})
         send.assert_not_called()
+
+
+def test_directory_reads_coalesced_but_user_guards_remain_fresh():
+    with patch.object(identity, '_management_get', return_value=[{'user_id': 'qa'}]) as get:
+        identity._all_raw('roles/admin/users')
+        identity._all_raw('roles/admin/users')
+        assert get.call_count == 1
+    with patch.object(identity, '_management_get', return_value=user('qa', 'Fiona-QA-Users')) as get:
+        identity._environment_user('qa')
+        identity._environment_user('qa')
+        assert get.call_count == 2
+
+
+def test_rate_limit_retry_is_bounded():
+    import httpx
+    request = httpx.Request('GET', 'https://tenant.test/api/v2/users')
+    responses = [httpx.Response(429, headers={'Retry-After': '1'}, request=request),
+                 httpx.Response(200, json=[], request=request)]
+    with patch.object(identity, 'management_token', return_value='test'), \
+         patch.object(identity._http, 'get', side_effect=responses) as get, \
+         patch.object(identity, 'sleep') as wait:
+        assert identity._management_get('users', {}) == []
+        assert get.call_count == 2
+        wait.assert_called_once_with(1)
