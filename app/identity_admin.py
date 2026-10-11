@@ -176,6 +176,10 @@ def management_write(method: str, path: str, body: dict | None = None):
     try:
         response = httpx.request(method, settings.auth0_issuer.rstrip('/') + '/api/v2/' + path,
             headers={'Authorization': 'Bearer ' + management_token()}, json=body, timeout=20)
+        if response.status_code == 403:
+            raise HTTPException(503, 'Auth0 Management API client lacks the required permission for this operation')
+        if response.status_code == 404:
+            raise HTTPException(404, 'Identity user was not found')
         if response.status_code in (400, 409):
             raise HTTPException(response.status_code, 'Identity update was not accepted. Check the account details and password policy.')
         response.raise_for_status()
