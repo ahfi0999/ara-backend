@@ -26,6 +26,10 @@ def test_function_url_requires_authentication():
     assert result['statusCode'] == 401
 
 
-def test_function_url_rejects_invalid_bearer():
+def test_function_url_rejects_invalid_bearer(monkeypatch):
+    from types import SimpleNamespace
+    from app import auth
+    monkeypatch.setattr(auth, 'get_settings', lambda: SimpleNamespace(
+        auth0_issuer='https://identity.example.invalid', auth0_audience='https://fiona.example/api'))
     result = handler(event('/api/me', {'authorization': 'Bearer invalid'}), {})
     assert result['statusCode'] == 401
