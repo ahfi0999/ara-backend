@@ -1,3 +1,6 @@
+import json
+import re
+from urllib.parse import quote, unquote
 from threading import Lock
 from time import monotonic
 import httpx
@@ -33,7 +36,7 @@ def management_token():
             raise HTTPException(503, 'Identity management temporarily unavailable') from None
 
 
-def management_get(path: str, params: dict):
+def _management_get(path: str, params: dict):
     settings = get_settings()
     try:
         response = httpx.get(settings.auth0_issuer.rstrip('/') + '/api/v2/' + path,
@@ -44,7 +47,81 @@ def management_get(path: str, params: dict):
         raise HTTPException(503, 'Identity management temporarily unavailable') from None
 
 
+def _connection():
+    connection = get_settings().auth0_db_connection_name
+    if not connection:
+        raise HTTPException(503, 'Identity connection is not configured')
+    return connection
+
+
+def _belongs_to_environment(user):
+    return any(i.get('connection') == _connection() for i in user.get('identities', []))
+
+
+def _environment_user(user_id):
+    user = _management_get('users/' + quote(user_id, safe=''), {})
+    if not _belongs_to_environment(user):
+        raise HTTPException(404, 'User not found')
+    return user
+
+
+def _all_raw(path, params=None):
+    rows = []
+    for page in range(1000):
+        batch = _management_get(path, {**(params or {}), 'page': page, 'per_page': 100})
+        if not isinstance(batch, list):
+            raise HTTPException(503, 'Unexpected identity directory response')
+        rows.extend(batch)
+        if len(batch) < 100:
+            return rows
+    raise HTTPException(503, 'Identity directory pagination limit exceeded')
+
+
+def management_get(path: str, params: dict):
+    """Scope the shared Auth0 directory to this backend's user connection."""
+    if path == 'users':
+        query = 'identities.connection:' + json.dumps(_connection())
+        if params.get('q'):
+            query += ' AND (' + params['q'] + ')'
+        return _management_get(path, {**params, 'q': query, 'search_engine': 'v3'})
+    if path == 'users-by-email':
+        return [u for u in _management_get(path, params) if _belongs_to_environment(u)]
+    match = re.fullmatch(r'users/([^/]+)(/.*)?', path)
+    if match:
+        user = _environment_user(unquote(match[1]))
+        if not match[2]:
+            return user
+    if re.fullmatch(r'roles/[^/]+/users', path):
+        # Role membership is tenant-wide. Filter before pagination so a page of
+        # Dev users cannot hide QA users on a later page or inflate QA counts.
+        directory = _all_raw('users', {'q': 'identities.connection:' + json.dumps(_connection()),
+            'search_engine': 'v3', 'fields': 'user_id'})
+        allowed = {u['user_id'] for u in directory}
+        rows = [u for u in _all_raw(path) if u.get('user_id') in allowed]
+        start = int(params.get('page', 0)) * int(params.get('per_page', 100))
+        page = rows[start:start + int(params.get('per_page', 100))]
+        if str(params.get('include_totals', '')).lower() == 'true':
+            return {'users': page, 'total': len(rows), 'start': start, 'length': len(page)}
+        return page
+    if path.endswith('/permissions'):
+        return [p for p in _all_raw(path) if p.get('resource_server_identifier') == get_settings().auth0_audience][
+            int(params.get('page', 0)) * int(params.get('per_page', 100)):
+            (int(params.get('page', 0)) + 1) * int(params.get('per_page', 100))]
+    return _management_get(path, params)
+
+
+def _guard_write(path, body):
+    match = re.fullmatch(r'users/([^/]+)(/.*)?', path)
+    if match:
+        _environment_user(unquote(match[1]))
+    if path == 'users' and (body or {}).get('connection') != _connection():
+        raise HTTPException(400, 'Invalid user connection')
+    if path in ('tickets/password-change', 'jobs/verification-email'):
+        _environment_user((body or {}).get('user_id', ''))
+
+
 def management_patch(path: str, body: dict):
+    _guard_write(path, body)
     settings = get_settings()
     try:
         response = httpx.patch(settings.auth0_issuer.rstrip('/') + '/api/v2/' + path,
@@ -58,6 +135,7 @@ def management_patch(path: str, body: dict):
 
 
 def management_write(method: str, path: str, body: dict | None = None):
+    _guard_write(path, body)
     settings = get_settings()
     try:
         response = httpx.request(method, settings.auth0_issuer.rstrip('/') + '/api/v2/' + path,
