@@ -1,5 +1,6 @@
 import re
 from typing import Annotated
+from .user_directory import UserStatus, directory, filter_users
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -104,27 +105,13 @@ def accessible_content(principal: Annotated[Principal, Depends(require_permissio
 
 
 @router.get('/list-with-roles', dependencies=[Depends(require_permission('admin:dashboards'))])
-def users(page: Annotated[int, Query(ge=0, le=39)] = 0,
-          search: Annotated[str, Query(max_length=200)] = '', role: str = ''):
-    role_rows = roles_list()
-    mapping = {}
-    for r in role_rows:
-        for u in management_list('roles/' + quote(r['id'], safe='') + '/users'):
-            mapping[u['user_id']] = {'roleId': r['id'], 'roleName': r['name']}
-    params = {'per_page': 25, 'page': page, 'include_totals': 'true',
-        'fields': 'user_id,name,email,picture,last_login,blocked,email_verified,created_at'}
-    if search:
-        # Escape Lucene operators while keeping the existing contains search.
-        escaped = re.sub(r'([+\-!(){}\[\]^"~*?:\\/\s])', r'\\\1', search)
-        params.update(q=f'name:*{escaped}* OR email:*{escaped}*', search_engine='v3')
-    response = management_get('users', params)
-    source = response if isinstance(response, list) else response.get('users', [])
-    rows = [dict(id=u['user_id'], name=u.get('name'), email=u.get('email'), picture=u.get('picture'),
-        lastLogin=u.get('last_login'), blocked=u.get('blocked', False), emailVerified=u.get('email_verified'),
-        createdAt=u.get('created_at'), role=mapping.get(u['user_id'])) for u in source]
-    if role:
-        rows = [u for u in rows if (u['role'] or {}).get('roleName') == role.lower()]
-    return {'result': 'success', 'users': rows, 'total': response.get('total', len(rows)) if isinstance(response, dict) else len(rows), 'roles': role_rows}
+def users(page: Annotated[int, Query(ge=0, le=9999)] = 0,
+          search: Annotated[str, Query(max_length=200)] = '', role: str = '',
+          status: UserStatus | None = None):
+    rows, role_rows = directory()
+    filtered = filter_users(rows, search, role.lower(), status)
+    return {'result': 'success', 'users': filtered[page*25:(page+1)*25],
+        'total': len(filtered), 'roles': role_rows}
 
 
 class BlockBody(BaseModel):

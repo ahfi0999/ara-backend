@@ -7,6 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from psycopg import OperationalError
 from .auth import Principal, authenticate
 from .database import close_pools
+from .admin_search import router as admin_search_router
 from .programs import router as programs_router
 from .dashboard import router as dashboard_router
 from .trainees import router as trainees_router
@@ -107,6 +108,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title='Fiona Beta API', version='0.1.0', lifespan=lifespan)
+app.include_router(admin_search_router)
 app.include_router(programs_router)
 app.include_router(dashboard_router)
 app.include_router(trainees_router)

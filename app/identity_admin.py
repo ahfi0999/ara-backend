@@ -52,6 +52,8 @@ def management_patch(path: str, body: dict):
         if response.status_code in (400, 409):
             raise HTTPException(response.status_code, 'Profile update was not accepted. Check the email or contact support.')
         response.raise_for_status()
+        from .user_directory import clear_identity_cache
+        clear_identity_cache()
         return response.json()
     except (httpx.HTTPError, ValueError):
         raise HTTPException(503, 'Identity management temporarily unavailable') from None
@@ -69,6 +71,8 @@ def management_write(method: str, path: str, body: dict | None = None):
         if response.status_code in (400, 409):
             raise HTTPException(response.status_code, 'Identity update was not accepted. Check the account details and password policy.')
         response.raise_for_status()
+        from .user_directory import clear_identity_cache
+        clear_identity_cache()
         return response.json() if response.content else None
     except (httpx.HTTPError, ValueError):
         raise HTTPException(503, 'Identity management temporarily unavailable') from None

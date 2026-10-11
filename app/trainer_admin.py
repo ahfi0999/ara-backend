@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from .auth import require_permission
 from .database import lms_connection
 from .identity_admin import management_get
+from .user_directory import account_status, directory, filter_users
 
 router = APIRouter(prefix='/api/lms/admin', tags=['Trainer administration'],
     dependencies=[Depends(require_permission('admin:dashboards'))])
@@ -33,20 +34,15 @@ def trainer_profiles():
 
 @router.get('/trainer-setup')
 def trainer_setup():
-    roles = management_get('roles', {'name_filter': 'trainer'})
-    role = next((r for r in roles if r['name'] == 'trainer'), None)
-    trainers = []
-    if role:
-        for page in range(1000):
-            users = management_get(f"roles/{role['id']}/users", {'page': page, 'per_page': 100})
-            trainers.extend({'value': u['user_id'], 'label': u.get('name') or u.get('email') or u['user_id']}
-                for u in users if u.get('user_id'))
-            if len(users) < 100:
-                break
-        else:
-            raise HTTPException(503, 'Identity directory pagination limit exceeded')
+    users, _ = directory()
+    trainers = [{'value': u['id'], 'label': u['name']} for u in filter_users(users, role='trainer')]
+    blocked = {u['id'] for u in users if u['blocked']}
     with lms_connection() as db:
         rows = profiles(db)
+        by_id = {p['userId']: p for p in rows}
+        for trainer in trainers:
+            trainer['status'] = account_status(trainer['value'] in blocked, ['trainer'],
+                trainer_active=by_id.get(trainer['value'], {}).get('active', False))
         programs = db.execute('SELECT id::text AS value,title AS label FROM "TrainingProgram" WHERE NOT archived').fetchall()
         batches = db.execute('''SELECT b.id::text AS value,b.name || ' — ' || p.title AS label
             FROM "TrainingBatch" b JOIN "TrainingProgram" p ON p.id=b."trainingProgramId" WHERE NOT p.archived''').fetchall()
