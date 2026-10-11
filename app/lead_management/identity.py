@@ -1,14 +1,46 @@
 import re
+from collections import OrderedDict
+from threading import RLock
+from time import monotonic
 from typing import Annotated
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import text
 from ..auth import Principal, require_permission
+from ..config import get_settings
 from ..identity_admin import management_get
 from .database import default_tenant, tenant_session
 
 router = APIRouter(prefix='/api/lead-management', tags=['Lead Management identity'])
+_profiles = OrderedDict()
+_profile_lock = RLock()
+
+
+def directory_profile(subject):
+    """Coalesce profile reads for 30s; JWT/permissions and CRM active status stay live.
+
+    Unverified-email accounts intentionally recheck the directory for verified
+    email adoption. A page can request that same profile many times concurrently.
+    Scope the bounded cache to the full identity environment and never cache errors.
+    """
+    settings = get_settings()
+    key = (settings.auth0_issuer, settings.auth0_management_client_id,
+           settings.auth0_db_connection_name, settings.auth0_audience, subject)
+    with _profile_lock:
+        cached = _profiles.get(key)
+        if cached and cached[0] > monotonic():
+            _profiles.move_to_end(key)
+            return dict(cached[1])
+        profile = management_get('users/' + quote(subject, safe=''), {})
+        if profile.get('user_id') != subject:
+            raise HTTPException(503, 'Identity directory returned an unexpected account')
+        _profiles[key] = (monotonic() + 30, dict(profile))
+        _profiles.move_to_end(key)
+        while len(_profiles) > 256:
+            _profiles.popitem(last=False)
+        return dict(profile)
+
 PERMISSIONS = ['users.read','users.manage','groups.read','groups.manage','leads.read','leads.write','leads.delete','leads.purge',
     'pipeline.read','pipeline.write','cases.read','cases.write','learners.read','learners.write','admin.programs.manage',
     'admin.courses.manage','admin.batches.manage','agents.read','agents.run','reports.read','leaves.read.self','leaves.read.all',
@@ -61,7 +93,7 @@ def resolve_identity(principal: Annotated[Principal, Depends(require_permission(
             return identity(row)
         if row and not row['active']:
             raise HTTPException(403, 'CRM account is inactive')
-    profile = management_get('users/' + quote(principal.subject, safe=''), {})
+    profile = directory_profile(principal.subject)
     # Browser payload fields cannot establish identity or account adoption.
     if profile.get('user_id') != principal.subject:
         raise HTTPException(503, 'Identity directory returned an unexpected account')
