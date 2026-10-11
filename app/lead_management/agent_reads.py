@@ -14,6 +14,10 @@ router=APIRouter(prefix='/api/lead-management/agents',tags=['Lead Management age
 META=json.loads(Path(__file__).with_name('agent_meta.json').read_text(encoding='utf-8'))
 
 
+def public_key(key):return 'fiona' if key == 'edify' else key
+
+def public_name(name):return name.replace('Digital Edify', 'Fiona Solutions').replace('Edify', 'Fiona').replace('Kona', 'Fiona')
+
 def meta(key):return META.get(key,META['_fallback'])
 
 
@@ -43,7 +47,7 @@ def cards(user:LeadAdmin):
     results=[]
     for row in rows:
         info=meta(row['key']);last=row['last'] or {};live=bool(last.get('live') and last.get('status')=='running');target=last.get('target')
-        item=dict(id=row['key'],name=row['name'],**{k:info[k] for k in ('glyph','iconKey','desc','metricLabel','rightPill')},live=live,target=target,
+        item=dict(id=public_key(row['key']),name=public_name(row['name']),**{k:info[k] for k in ('glyph','iconKey','desc','metricLabel','rightPill')},live=live,target=target,
             status=('Running · '+(target or info['metricLabel'])) if live else 'Idle · '+(target or 'ready'),metricValue=str(row['completed']))
         if row['key']=='forecast' and forecast:
             total=(forecast['numbers'] or {}).get('totals',{}).get('weightedPipelineINR');narrative=forecast['narrative'] or {}
@@ -60,7 +64,7 @@ def recent(user:LeadAdmin):
         rows=session.execute(text('''SELECT ar.work_item_id AS id,ar.agent_key,a.name,ar.target,ar.status,ar.live FROM agent_run ar
             JOIN agent a ON a.tenant_id=ar.tenant_id AND a.key=ar.agent_key WHERE ar.tenant_id=:tenant AND ar.started_at>now()-interval '24 hours'
             ORDER BY ar.live DESC,ar.started_at DESC LIMIT 12'''),dict(tenant=user.tenant_id)).mappings().all()
-        return dict(recent=[dict(id=r['id'],agentKey=r['agent_key'],label=r['name']+(' · '+r['target'] if r['target'] else ''),
+        return dict(recent=[dict(id=r['id'],agentKey=public_key(r['agent_key']),label=public_name(r['name'])+(' · '+r['target'] if r['target'] else ''),
             status='run' if r['live'] and r['status']=='running' else 'done' if r['status']=='completed' else 'wait') for r in rows])
 
 
@@ -73,7 +77,7 @@ def catalog(user:LeadAdmin):
             (SELECT count(*) FROM agent_run ar WHERE ar.tenant_id=:tenant AND ar.agent_key=a.key AND ar.started_at>now()-interval '24 hours') AS "runsToday"
             FROM agent a LEFT JOIN approval_policy ap ON ap.tenant_id=a.tenant_id AND ap.action_type=a.key WHERE a.tenant_id=:tenant
             ORDER BY CASE a.domain WHEN 'sales' THEN 0 ELSE 1 END,a.name'''),dict(tenant=user.tenant_id)).mappings().all()
-        return dict(agents=[dict(r,status=meta(r['key'])['status'],capabilities=meta(r['key']).get('capabilities',[]),phase=meta(r['key']).get('phase'),missing=meta(r['key']).get('missing')) for r in rows])
+        return dict(agents=[dict(r,key=public_key(r['key']),name=public_name(r['name']),status=meta(r['key'])['status'],capabilities=meta(r['key']).get('capabilities',[]),phase=meta(r['key']).get('phase'),missing=meta(r['key']).get('missing')) for r in rows])
 
 
 @router.get('/forecast/latest')
@@ -83,6 +87,7 @@ def forecast(user:LeadAdmin):
 
 @router.get('/{key}/runs')
 def runs(key:str,user:LeadAdmin,limit:int=Query(10,ge=1,le=50)):
+    key = 'edify' if key == 'fiona' else key
     with tenant_session(user.tenant_id) as session:
         rows=session.execute(text('''SELECT ar.work_item_id AS "workItemId",w.number,ar.agent_key AS "agentKey",ar.status,ar.target,ar.live,ar.steps,
             ar.started_at AS "startedAt",ar.finished_at AS "finishedAt" FROM agent_run ar JOIN work_item w ON w.id=ar.work_item_id AND w.tenant_id=ar.tenant_id
@@ -90,7 +95,8 @@ def runs(key:str,user:LeadAdmin,limit:int=Query(10,ge=1,le=50)):
         return dict(runs=[dict(row) for row in rows])
 
 
-@router.get('/edify/sessions')
+@router.get('/fiona/sessions')
+@router.get('/edify/sessions', include_in_schema=False)
 def sessions(user:LeadAdmin,limit:int=Query(50,ge=1,le=200)):
     with tenant_session(user.tenant_id) as session:
         actor=user_party(session,user)
@@ -109,7 +115,8 @@ def owned(session,user,id):
     return dict(row),actor
 
 
-@router.get('/edify/sessions/{session_id}')
+@router.get('/fiona/sessions/{session_id}')
+@router.get('/edify/sessions/{session_id}', include_in_schema=False)
 def session_detail(session_id:UUID,user:LeadAdmin):
     with tenant_session(user.tenant_id) as session:
         summary,actor=owned(session,user,session_id)
@@ -124,7 +131,8 @@ class SessionTitle(BaseModel):
     title:str=Field(min_length=1,max_length=200)
 
 
-@router.patch('/edify/sessions/{session_id}')
+@router.patch('/fiona/sessions/{session_id}')
+@router.patch('/edify/sessions/{session_id}', include_in_schema=False)
 def rename(session_id:UUID,body:SessionTitle,user:LeadAdmin):
     with tenant_session(user.tenant_id) as session:
         _,actor=owned(session,user,session_id)
@@ -132,7 +140,8 @@ def rename(session_id:UUID,body:SessionTitle,user:LeadAdmin):
     return dict(ok=True)
 
 
-@router.delete('/edify/sessions/{session_id}')
+@router.delete('/fiona/sessions/{session_id}')
+@router.delete('/edify/sessions/{session_id}', include_in_schema=False)
 def delete(session_id:UUID,user:LeadAdmin):
     with tenant_session(user.tenant_id) as session:
         _,actor=owned(session,user,session_id)
@@ -149,6 +158,7 @@ class AgentPatch(BaseModel):
 
 @router.patch('/{key}')
 def update(key:str,body:AgentPatch,user:LeadAdmin):
+    key = 'edify' if key == 'fiona' else key
     if user.role!='admin':raise HTTPException(403,'Admin only')
     with tenant_session(user.tenant_id) as session:
         params=dict(tenant=user.tenant_id,key=key)

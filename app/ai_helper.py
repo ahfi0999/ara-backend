@@ -36,7 +36,8 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=20000)
 
 
-@router.post('/kona-ai')
+@router.post('/fiona-ai')
+@router.post('/kona-ai', include_in_schema=False)
 def answer(body: Question, response: Response, principal: Annotated[Principal, Depends(require_permission('read:my-training'))]):
     key = get_settings().openai_api_key
     if not key:

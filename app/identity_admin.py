@@ -10,6 +10,7 @@ from .config import get_settings
 _token = ''
 _expires = 0.0
 _lock = Lock()
+_http = httpx.Client(timeout=20)
 
 
 def management_token():
@@ -39,7 +40,7 @@ def management_token():
 def _management_get(path: str, params: dict):
     settings = get_settings()
     try:
-        response = httpx.get(settings.auth0_issuer.rstrip('/') + '/api/v2/' + path,
+        response = _http.get(settings.auth0_issuer.rstrip('/') + '/api/v2/' + path,
             headers={'Authorization': 'Bearer ' + management_token()}, params=params, timeout=20)
         response.raise_for_status()
         return response.json()
