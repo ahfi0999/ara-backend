@@ -94,13 +94,15 @@ def proof_upload(file):
 
 @router.post('',status_code=201)
 def create(body: Annotated[CRMBody,Depends(form_fields)],principal: Annotated[Principal,Depends(require_permission('admin:dashboards'))],
-           proofOfPayment: Annotated[UploadFile | None,File()]=None):
+           proofOfPayment: Annotated[UploadFile | None,File()]=None,
+           proofOfPaymentTicket: Annotated[str,Form()]=''):
     url=None
     try:
         with unit_of_work() as db:
             if db.get(TrainingProgram,body.trainingProgramId) is None:
                 raise HTTPException(404,'Training program not found')
-            url=proof_upload(proofOfPayment)
+            from .direct_uploads import resolve_upload
+            url=resolve_upload(proofOfPaymentTicket,principal,'crm-proof') if proofOfPaymentTicket else proof_upload(proofOfPayment)
             value=CRM(**body.model_dump(),due=body.totalFee-body.paid,proofOfPayment=url)
             db.add(value)
             db.flush()
@@ -114,7 +116,8 @@ def create(body: Annotated[CRMBody,Depends(form_fields)],principal: Annotated[Pr
 
 @router.put('/{crm_id}')
 def edit(crm_id:int,body:Annotated[CRMBody,Depends(form_fields)],principal:Annotated[Principal,Depends(require_permission('admin:dashboards'))],
-         proofOfPayment:Annotated[UploadFile | None,File()]=None):
+         proofOfPayment:Annotated[UploadFile | None,File()]=None,
+         proofOfPaymentTicket: Annotated[str,Form()]=''):
     new_url,old_url=None,None
     try:
         with unit_of_work() as db:
@@ -129,8 +132,9 @@ def edit(crm_id:int,body:Annotated[CRMBody,Depends(form_fields)],principal:Annot
             if value.totalFee!=body.totalFee or value.paid!=body.paid: changes.append(('PAYMENT_UPDATED','Payment details updated'))
             if value.followUpDate!=body.followUpDate: changes.append(('FOLLOW_UP_UPDATED','Follow-up date updated'))
             if (value.notes or '')!=(body.notes or ''): changes.append(('NOTE_UPDATED','Notes updated'))
-            if proofOfPayment:
-                new_url=proof_upload(proofOfPayment)
+            if proofOfPayment or proofOfPaymentTicket:
+                from .direct_uploads import resolve_upload
+                new_url=resolve_upload(proofOfPaymentTicket,principal,'crm-proof') if proofOfPaymentTicket else proof_upload(proofOfPayment)
                 old_url=value.proofOfPayment
                 value.proofOfPayment=new_url
             for key,item in body.model_dump().items(): setattr(value,key,item)
