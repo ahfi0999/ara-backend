@@ -1,7 +1,7 @@
 import re
 from typing import Annotated
 from urllib.parse import quote
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert
@@ -145,11 +145,51 @@ class RoleBody(BaseModel):
     roleId: str = Field(min_length=1, max_length=255)
 
 
+class UpdateBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    email: str | None = Field(default=None, max_length=254)
+    password: str | None = Field(default=None, min_length=8, max_length=128, repr=False)
+    roleId: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @field_validator('name')
+    @classmethod
+    def user_name(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError('Name is required')
+        return value
+
+    @field_validator('email')
+    @classmethod
+    def user_email(cls, value):
+        value = value.strip().lower()
+        if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', value):
+            raise ValueError('Invalid email')
+        return value
+
+
 def selected_role(role_id):
     role = management_get('roles/' + quote(role_id, safe=''), {})
     name = role_name(role.get('name'))
     if name not in LMS_ROLES:
         raise HTTPException(400, 'Choose one of the four LMS roles')
+    return name
+
+
+def apply_primary_role(user_id, role_id, selected_name=None):
+    name = selected_name or selected_role(role_id)
+    path = 'users/' + quote(user_id, safe='')
+    current = management_list(path + '/roles')
+    old_ids = [r['id'] for r in current if role_name(r.get('name')) in LMS_ROLES and r['id'] != role_id]
+    if old_ids:
+        management_write('DELETE', path + '/roles', {'roles': old_ids})
+    try:
+        management_write('POST', path + '/roles', {'roles': [role_id]})
+    except Exception:
+        if old_ids:
+            management_write('POST', path + '/roles', {'roles': old_ids})
+        raise
     return name
 
 
@@ -171,19 +211,65 @@ def assign_role(body: RoleBody):
     name = selected_role(body.roleId)
     path = 'users/' + quote(body.userId, safe='')
     profile = management_get(path, {})
-    current = management_list(path + '/roles')
-    old_ids = [r['id'] for r in current if role_name(r.get('name')) in LMS_ROLES and r['id'] != body.roleId]
-    if old_ids:
-        management_write('DELETE', path + '/roles', {'roles': old_ids})
-    try:
-        management_write('POST', path + '/roles', {'roles': [body.roleId]})
-    except Exception:
-        if old_ids:
-            management_write('POST', path + '/roles', {'roles': old_ids})
-        raise
+    apply_primary_role(body.userId, body.roleId, name)
     with unit_of_work() as db:
         sync_role(db, body.userId, profile, name)
     return {'result': 'success', 'message': 'Primary role updated. The user must sign out and sign in for refreshed permissions.'}
+
+
+@router.patch('/{user_id}', dependencies=[Depends(require_permission('admin:dashboards'))])
+def update_user(body: UpdateBody, user_id: Annotated[str, Path(min_length=1, max_length=255)]):
+    if body.name is None and body.email is None and body.password is None and body.roleId is None:
+        raise HTTPException(400, 'Provide at least one user field to update')
+
+    path = 'users/' + quote(user_id, safe='')
+    profile = management_get(path, {})
+    payload = {}
+    if body.name is not None:
+        payload['name'] = body.name
+    if body.email is not None:
+        payload['email'] = body.email
+    if body.password is not None:
+        payload['password'] = body.password
+    if body.email is not None or body.password is not None:
+        payload['connection'] = get_settings().auth0_db_connection_name
+    updated = management_patch(path, payload) if payload else profile
+    final_profile = {**profile, **(updated or {}), 'name': body.name or profile.get('name'),
+        'email': body.email or profile.get('email')}
+    role_name_value = None
+    if body.roleId is not None:
+        role_name_value = apply_primary_role(user_id, body.roleId)
+    with unit_of_work() as db:
+        local = db.get(User, user_id)
+        if role_name_value:
+            sync_role(db, user_id, final_profile, role_name_value)
+        elif local:
+            local.name = final_profile.get('name') or local.name
+            local.email = final_profile.get('email') or local.email
+    return {'result': 'success', 'user': {'id': user_id, 'name': final_profile.get('name'),
+        'email': final_profile.get('email')}, 'role': role_name_value}
+
+
+def remove_lms_profile(user_id):
+    with unit_of_work() as db:
+        db.execute(text('UPDATE "TrainingProgram" SET users=array_remove(users,:id) WHERE :id = ANY(users)'), {'id': user_id})
+        # Remove dependent LMS records before removing the identity mirror.
+        for table in ('"TrainingCertificate"', '"TopicProgress"', '"Enrollment"',
+                      '"TrainerProgramAssignment"', '"TrainerBatchAssignment"',
+                      '"TrainerProfile"', '"AppEvent"'):
+            db.execute(text(f'DELETE FROM {table} WHERE "userId"=:id'), {'id': user_id})
+        db.execute(text('UPDATE "CRM" SET "userId"=NULL WHERE "userId"=:id'), {'id': user_id})
+        db.execute(text('DELETE FROM "User" WHERE id=:id'), {'id': user_id})
+
+
+@router.delete('/{user_id}', dependencies=[Depends(require_permission('admin:dashboards'))])
+def delete_user(user_id: Annotated[str, Path(min_length=1, max_length=255)],
+                principal: Annotated[Principal, Depends(authenticate)]):
+    if principal.subject == user_id:
+        raise HTTPException(400, 'You cannot delete your own administrator account')
+    management_write('DELETE', 'users/' + quote(user_id, safe=''))
+    remove_lms_profile(user_id)
+    return {'result': 'success', 'message': 'User deleted from Auth0 and the LMS'}
 
 
 class CreateBody(BaseModel):

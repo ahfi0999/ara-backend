@@ -38,6 +38,24 @@ def test_invalid_password_not_reflected(client):
     assert response.status_code == 422 and 'secret' not in response.text
 
 
+def test_update_requires_a_change(client):
+    response = client.patch('/api/lms/users/user', json={})
+    assert response.status_code == 400
+
+
+def test_update_rejects_short_password(client):
+    response = client.patch('/api/lms/users/user', json={'password': 'secret'})
+    assert response.status_code == 422 and 'secret' not in response.text
+
+
+def test_admin_cannot_delete_self(client):
+    with patch.object(user_admin, 'management_write') as write, patch.object(user_admin, 'remove_lms_profile') as remove:
+        response = client.delete('/api/lms/users/admin')
+        assert response.status_code == 400
+        write.assert_not_called()
+        remove.assert_not_called()
+
+
 def test_trainee_cannot_manage_users(client):
     app.dependency_overrides[authenticate] = lambda: Principal(subject='learner', permissions=frozenset(['read:my-training']))
     with patch.object(user_admin, 'management_write') as write, patch.object(user_admin, 'management_patch') as update:
