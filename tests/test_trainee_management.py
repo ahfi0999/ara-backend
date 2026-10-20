@@ -61,6 +61,7 @@ def workflow(monkeypatch):
                     "completedAt" timestamp,"progressPct" int DEFAULT 0,"updatedAt" timestamp,
                     UNIQUE ("userId","trainingProgramId")) ON COMMIT DROP''',
                 'CREATE TEMP TABLE "TrainerProfile" ("userId" text,active boolean,"updatedAt" timestamp) ON COMMIT DROP',
+                'CREATE TEMP TABLE "TrainingCertificate" (id int,serial text,"issuedAt" timestamp,"revokedAt" timestamp,"trainingProgramId" int,"userId" text) ON COMMIT DROP',
             ]
             for sql in statements:
                 connection.exec_driver_sql(sql)

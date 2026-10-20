@@ -59,10 +59,13 @@ def overview(email: Annotated[str, Query(min_length=3, max_length=254)]):
             WHERE status IN ('UPCOMING','RUNNING') ORDER BY name''').fetchall()
         history = db.execute('''SELECT action,detail,"createdAt" FROM "TraineeAccessAudit"
             WHERE "userId"=%s ORDER BY "createdAt" DESC,id DESC LIMIT 20''', (uid,)).fetchall()
+        certificates = db.execute('''SELECT c.id,c.serial,c."issuedAt",c."revokedAt",p.title
+            FROM "TrainingCertificate" c JOIN "TrainingProgram" p ON p.id=c."trainingProgramId"
+            WHERE c."userId"=%s ORDER BY c."issuedAt" DESC,c.id DESC''', (uid,)).fetchall()
     return dict(user=dict(id=uid, name=identity.get('name'), email=identity.get('email'),
         traineeId=local.get('traineeId'), blocked=bool(identity.get('blocked'))), profile=state.get('profile'),
         manualHold=state.get('manualHold', False), holdReason=state.get('holdReason', ''),
-        enrollments=enrollments, courses=courses, batches=batches, history=history)
+        enrollments=enrollments, courses=courses, batches=batches, history=history, certificates=certificates)
 
 
 class UserBody(BaseModel):

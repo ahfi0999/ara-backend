@@ -12,6 +12,7 @@ from .identity_admin import management_get
 from .models import AppEvent, Enrollment, TrainingProgram, User, record
 from .trainee_access import six_months
 from .orm import unit_of_work
+from .admin_activity import record_activity
 
 router = APIRouter(prefix='/api/lms/training-programs', tags=['Enrollments'])
 
@@ -78,6 +79,8 @@ def cancel(program_id: int, ids: list[str], principal: Principal, action: str):
         db.execute(update(Enrollment).where(Enrollment.trainingProgramId == program_id, Enrollment.userId.in_(ids))
             .values(status='CANCELLED', updatedAt=func.now()))
         audit(db, principal, action, ids, program_id)
+        for user_id in ids:
+            record_activity(db, principal, user_id, 'Course access cancelled', {'trainingProgramId': program_id}, orm=True)
 
 
 @router.post('/unenroll', dependencies=[Depends(require_permission('update:users'))])
@@ -134,6 +137,8 @@ def bulk_enroll(program_id: int, body: Annotated[str | list[str], Body()],
             db.execute(insert(User).values(id=user_id, name=user.get('name') or email, email=email)
                 .on_conflict_do_nothing(index_elements=[User.id]))
             audit(db, principal, 'enroll', [email], program_id)
+            record_activity(db, principal, user_id, 'Course access assigned',
+                {'trainingProgramId': program_id}, orm=True)
         results.append({'email': email, 'result': 'success'})
     return results
 

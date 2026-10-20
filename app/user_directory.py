@@ -87,7 +87,7 @@ def identity_users():
     result = []
     for page in range(10):
         response = management_get('users', {'page': page, 'per_page': 100, 'include_totals': 'true',
-            'sort': 'user_id:1', 'fields': 'user_id,name,email,picture,last_login,blocked,email_verified,created_at'})
+            'sort': 'user_id:1', 'fields': 'user_id,name,email,picture,last_login,blocked,email_verified,created_at,phone_number,user_metadata'})
         batch = response if isinstance(response, list) else response.get('users', [])
         if isinstance(response, dict) and response.get('total', 0) > 1000:
             raise HTTPException(503, 'Directory exceeds the identity search limit. Contact support to enable a larger directory index.')

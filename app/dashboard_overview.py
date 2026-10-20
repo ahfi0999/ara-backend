@@ -39,13 +39,19 @@ def overview():
             FROM "TrainingBatch"''').fetchone()
         trainers = db.execute('''SELECT
             count(*) FILTER (WHERE active AND "userId"=ANY(%s::text[])) AS active,
-            count(*) FILTER (WHERE EXISTS (SELECT 1 FROM "TrainerProgramAssignment" a
-                WHERE a."trainerId"=t."userId") OR EXISTS (SELECT 1 FROM "TrainerBatchAssignment" a
+            count(*) FILTER (WHERE EXISTS (SELECT 1 FROM "TrainerBatchAssignment" a
                 WHERE a."trainerId"=t."userId")) AS assigned
             FROM "TrainerProfile" t WHERE "userId"=ANY(%s::text[])''',
             (eligible_trainers, trainer_ids)).fetchone()
         courses = db.execute('''SELECT count(*) AS total,
             count(*) FILTER (WHERE NOT archived) AS active,
+            count(*) FILTER (WHERE NOT archived) AS live,
+            count(*) FILTER (WHERE NOT archived AND EXISTS (
+                SELECT 1 FROM "TrainingBatch" b
+                WHERE b."trainingProgramId"=p.id AND b.status='RUNNING')) AS running,
+            count(*) FILTER (WHERE NOT archived AND EXISTS (
+                SELECT 1 FROM "TrainingBatch" b
+                WHERE b."trainingProgramId"=p.id AND b.status='UPCOMING')) AS upcoming,
             count(*) FILTER (WHERE archived) AS archived,
             count(*) FILTER (WHERE EXISTS (SELECT 1 FROM "Enrollment" e
                 WHERE e."trainingProgramId"=p.id AND e.status IN ('ACTIVE','COMPLETED')))
@@ -54,7 +60,7 @@ def overview():
     return {
         'asOf': now.isoformat(), 'month': start.strftime('%B %Y'), 'timezone': 'UTC',
         'trainee': {'total': len(ids), **trainees},
-        'trainer': {'metricsConfirmed': False, 'total': len(trainer_ids), **trainers,
+        'trainer': {'metricsConfirmed': True, 'total': len(trainer_ids), **trainers,
             'unassigned': len(trainer_ids) - trainers['assigned']},
         'batch': batches, 'course': courses,
     }

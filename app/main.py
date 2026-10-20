@@ -108,9 +108,15 @@ async def lifespan(app: FastAPI):
 
 
 from .trainee_management import router as trainee_management_router
+from .admin_activity import router as admin_activity_router
+from .assignment_warnings import router as assignment_warnings_router
+from .dashboard_alerts import router as dashboard_alerts_router
 
 app = FastAPI(title='Fiona Beta API', version='0.1.0', lifespan=lifespan)
 app.include_router(trainee_management_router)
+app.include_router(admin_activity_router)
+app.include_router(assignment_warnings_router)
+app.include_router(dashboard_alerts_router)
 app.include_router(admin_search_router)
 app.include_router(programs_router)
 app.include_router(dashboard_router)

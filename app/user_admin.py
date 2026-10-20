@@ -12,6 +12,7 @@ from .models import User
 from .orm import unit_of_work
 from .config import get_settings
 from .trainee_access import TraineeProfile
+from .admin_activity import record_activity
 
 router = APIRouter(prefix='/api/lms/users', tags=['Users and roles'])
 LMS_ROLES = {'admin', 'trainee', 'trainer', 'reporter'}
@@ -122,7 +123,7 @@ class BlockBody(BaseModel):
 
 
 @router.post('/block', dependencies=[Depends(require_permission('admin:dashboards'))])
-def block(body: BlockBody):
+def block(body: BlockBody, principal: Annotated[Principal, Depends(authenticate)]):
     from .database import lms_connection
     # Persist the block in the same transaction as the identity operation so
     # existing LMS sessions cannot continue reading course content after blocking.
@@ -131,6 +132,7 @@ def block(body: BlockBody):
             ON CONFLICT ("userId") DO UPDATE SET "identityBlocked"=EXCLUDED."identityBlocked","updatedAt"=now()''',
             (body.userId, body.blocked))
         management_patch('users/' + quote(body.userId, safe=''), {'blocked': body.blocked})
+        record_activity(db, principal, body.userId, 'Account blocked' if body.blocked else 'Account unblocked', {})
     return {'result': 'success', 'blocked': body.blocked}
 
 
@@ -202,18 +204,20 @@ def sync_role(db, user_id, user, name):
 
 
 @router.post('/assign-role', dependencies=[Depends(require_permission('admin:dashboards'))])
-def assign_role(body: RoleBody):
+def assign_role(body: RoleBody, principal: Annotated[Principal, Depends(authenticate)]):
     name = selected_role(body.roleId)
     path = 'users/' + quote(body.userId, safe='')
     profile = management_get(path, {})
     apply_primary_role(body.userId, body.roleId, name)
     with unit_of_work() as db:
         sync_role(db, body.userId, profile, name)
+        record_activity(db, principal, body.userId, 'Account role updated', {'role': name}, orm=True)
     return {'result': 'success', 'message': 'Primary role updated. The user must sign out and sign in for refreshed permissions.'}
 
 
 @router.patch('/{user_id}', dependencies=[Depends(require_permission('admin:dashboards'))])
-def update_user(body: UpdateBody, user_id: Annotated[str, Path(min_length=1, max_length=255)]):
+def update_user(body: UpdateBody, user_id: Annotated[str, Path(min_length=1, max_length=255)],
+                principal: Annotated[Principal, Depends(authenticate)]):
     if body.name is None and body.email is None and body.password is None and body.roleId is None:
         raise HTTPException(400, 'Provide at least one user field to update')
 
@@ -235,6 +239,8 @@ def update_user(body: UpdateBody, user_id: Annotated[str, Path(min_length=1, max
     if body.roleId is not None:
         role_name_value = apply_primary_role(user_id, body.roleId)
     with unit_of_work() as db:
+        record_activity(db, principal, user_id, 'Account updated',
+            {'fields': sorted(body.model_fields_set)}, orm=True)
         local = db.get(User, user_id)
         if role_name_value:
             sync_role(db, user_id, final_profile, role_name_value)
@@ -281,6 +287,8 @@ class CreateBody(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     roleId: str = Field(min_length=1, max_length=255)
     profile: TraineeProfile | None = None
+    phone: str = Field(default='', max_length=40)
+    address: str = Field(default='', max_length=1000)
 
     @field_validator('email')
     @classmethod
@@ -291,13 +299,14 @@ class CreateBody(BaseModel):
 
 
 @router.post('/create', dependencies=[Depends(require_permission('create:users'))])
-def create_user(body: CreateBody):
+def create_user(body: CreateBody, principal: Annotated[Principal, Depends(authenticate)]):
     name = selected_role(body.roleId)
     if name == 'trainee' and body.profile is None:
         raise HTTPException(422, 'Complete the required trainee profile fields')
     display_name = f'{body.profile.firstName} {body.profile.lastName}' if name == 'trainee' else body.name
     user = management_write('POST', 'users', {'email': body.email, 'password': body.password,
-        'name': display_name, 'email_verified': True, 'connection': get_settings().auth0_db_connection_name})
+        'name': display_name, 'email_verified': True, 'connection': get_settings().auth0_db_connection_name,
+        **({'user_metadata': {'phoneNumber': body.phone.strip(), 'address': body.address.strip()}} if name == 'trainer' else {})})
     user_id = user['user_id']
     management_write('POST', 'users/' + quote(user_id, safe='') + '/roles', {'roles': [body.roleId]})
     with unit_of_work() as db:
@@ -307,4 +316,5 @@ def create_user(body: CreateBody):
                 ON CONFLICT ("userId") DO UPDATE SET profile=EXCLUDED.profile,"updatedAt"=now()'''),
                 {'id': user_id, 'profile': body.profile.model_dump_json()})
         trainee_id = db.get(User, user_id).traineeId
+        record_activity(db, principal, user_id, 'Account created', {'role': name}, orm=True)
     return {'result': 'success', 'userId': user_id, 'traineeId': trainee_id if name == 'trainee' else None}
