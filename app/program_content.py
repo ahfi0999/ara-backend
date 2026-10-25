@@ -57,6 +57,8 @@ def read_content(db, program_id: int, subject: str | None = None):
     if not program:
         return None
     modules = db.execute('SELECT id,title,"updatedAt" FROM "Module" WHERE "trainingProgramId"=%s', (program_id,)).fetchall()
+    order = {module_id: index for index, module_id in enumerate(program['modulesOrder'] or [])}
+    modules.sort(key=lambda module: (order.get(module['id'], len(order)), module['id']))
     topics = db.execute('''SELECT t.id,t.title,t."videoLink",t."modulesId" FROM "Topic" t
         JOIN "Module" m ON m.id=t."modulesId" WHERE m."trainingProgramId"=%s''', (program_id,)).fetchall()
     files = db.execute('''SELECT a.id,a.title,a.description,a.file,a."topicId",a."resourceFilesTrainingProgramId",a."projectFilesTrainingProgramId"
@@ -70,7 +72,7 @@ def read_content(db, program_id: int, subject: str | None = None):
     for module in modules:
         module['topics'] = [dict(id=t['id'], title=t['title'], videoLink=t['videoLink'],
             attachments=[file_shape(f) for f in files if f['topicId'] == t['id']])
-            for t in topics if t['modulesId'] == module['id']]
+            for t in sorted(topics, key=lambda topic: topic['id']) if t['modulesId'] == module['id']]
         if subject is None:
             module['_count'] = {'topics': len(module['topics'])}
         else:

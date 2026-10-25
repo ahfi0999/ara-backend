@@ -11,6 +11,7 @@ from .auth import Principal, require_permission
 from .identity_admin import management_get
 from .models import AppEvent, Enrollment, TrainingProgram, User, record
 from .trainee_access import six_months
+from .trainee_management import trainee_identity
 from .orm import unit_of_work
 from .admin_activity import record_activity
 
@@ -109,9 +110,15 @@ def bulk_enroll(program_id: int, body: Annotated[str | list[str], Body()],
     results = []
     for email in emails:
         matches = management_get('users-by-email', {'email': email})
-        user = next((x for x in matches if x.get('user_id')), None)
-        if not user:
-            results.append({'email': email, 'result': 'error', 'message': 'User not found'})
+        if len(matches) != 1 or not matches[0].get('user_id'):
+            results.append({'email': email, 'result': 'error', 'message': 'Select a unique trainee account'})
+            continue
+        try:
+            user = trainee_identity(matches[0]['user_id'])
+        except HTTPException as exc:
+            if exc.status_code >= 500:
+                raise
+            results.append({'email': email, 'result': 'error', 'message': exc.detail})
             continue
         user_id = user['user_id']
         # Lock the parent so concurrent enrolments can't lose legacy membership.
@@ -119,21 +126,22 @@ def bulk_enroll(program_id: int, body: Annotated[str | list[str], Body()],
             program = db.scalar(select(TrainingProgram).where(TrainingProgram.id == program_id).with_for_update())
             if program is None:
                 raise HTTPException(404, 'Training program not found')
+            if program.archived:
+                results.append({'email': email, 'result': 'error', 'message': 'Cannot enroll in an archived course'})
+                continue
             enrollment = db.scalar(select(Enrollment).where(Enrollment.userId == user_id, Enrollment.trainingProgramId == program_id))
             already = enrollment is not None and enrollment.status in ('ACTIVE', 'COMPLETED') and (
                 enrollment.expiresAt is None or enrollment.expiresAt > datetime.utcnow())
             if already:
                 results.append({'email': email, 'result': 'error', 'message': 'User already enrolled'})
                 continue
+            if enrollment is not None:
+                results.append({'email': email, 'result': 'error',
+                    'message': 'Access has ended. Review renewal in the trainee profile.'})
+                continue
             program.users = list(dict.fromkeys([*(program.users or []), user_id]))
-            if enrollment is None:
-                db.add(Enrollment(userId=user_id, trainingProgramId=program_id, enrolledBy=principal.subject,
-                    expiresAt=six_months(datetime.utcnow())))
-            else:
-                # Regranting access clears stale expiry without deleting history.
-                enrollment.status = 'COMPLETED' if enrollment.completedAt else 'ACTIVE'
-                enrollment.expiresAt = six_months(datetime.utcnow())
-                enrollment.enrolledBy = principal.subject
+            db.add(Enrollment(userId=user_id, trainingProgramId=program_id, enrolledBy=principal.subject,
+                expiresAt=six_months(datetime.utcnow())))
             db.execute(insert(User).values(id=user_id, name=user.get('name') or email, email=email)
                 .on_conflict_do_nothing(index_elements=[User.id]))
             audit(db, principal, 'enroll', [email], program_id)

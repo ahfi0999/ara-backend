@@ -29,7 +29,7 @@ def reorder_modules(body: ModuleOrder):
         order = list(row['modulesOrder'] or [])
         if max(body.source, body.destination) >= len(order):
             raise HTTPException(400, 'Invalid source or destination')
-        order[body.source], order[body.destination] = order[body.destination], order[body.source]
+        order.insert(body.destination, order.pop(body.source))
         db.execute('UPDATE "TrainingProgram" SET "modulesOrder"=%s,"updatedAt"=now() WHERE id=%s',
             (order, body.trainingProgramId))
     return {'message': 'Training Program updated'}

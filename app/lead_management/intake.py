@@ -1,5 +1,4 @@
 """Public website lead intake using the existing server-to-server shared key."""
-import json
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter,HTTPException,Request
@@ -8,11 +7,8 @@ from pydantic import BaseModel,ConfigDict,Field
 from sqlalchemy import text
 
 from .database import tenant_session,default_tenant
-from .lead_create import initials
-from .lead_edit import compose_phone,sync_contact
-from .notifications import emit_event
-from .triggers import evaluate_triggers
-from .website_chat import authorized,allow,json_body,create_session
+from .lead_edit import compose_phone
+from .website_chat import authorized,allow,json_body
 
 router=APIRouter(prefix='/api/lead-management/leads',tags=['Lead Management intake'])
 
@@ -41,51 +37,46 @@ def source_url(value):
 
 
 def capture(body,ip):
-    tenant=default_tenant();source=body.source or 'web';label=body.sourceLabel or 'Website form';url=source_url(body.pageUrl or body.sourceUrl)
+    from types import SimpleNamespace
+    from ..simple_leads import LeadBody, source_group
+    from ..lead_capture import ensure_lead
+    from .gmail_send import target_for_email
+    from .inbox_send import target_for_phone
+    contact=LeadBody(name=body.name,email=body.email or '',phone=compose_phone(body.phoneCountryCode,body.phone) or '')
+    tenant=default_tenant()
     with tenant_session(tenant) as session:
-        params=dict(tenant=tenant)
-        actor=session.scalar(text('SELECT id FROM party WHERE tenant_id=:tenant AND is_system=true LIMIT 1'),params)
-        if not actor:raise HTTPException(503,'System actor is not configured')
-        advisor=session.scalar(text("SELECT party_id FROM app_user WHERE tenant_id=:tenant AND role='admin' AND active=true ORDER BY created_at LIMIT 1"),params)
-        party=session.scalar(text('''INSERT INTO party(tenant_id,kind,name,email,phone,phone_country_code,identifiers,attributes)
-            VALUES (:tenant,'person',:name,:email,:phone,:cc,CAST(:identifiers AS jsonb),CAST(:attributes AS jsonb)) RETURNING id'''),
-            dict(params,name=body.name,email=body.email or None,phone=body.phone or None,cc=body.phoneCountryCode,identifiers=json.dumps(dict(source=source)),attributes=json.dumps(dict(initials=initials(body.name)))))
-        params.update(party=party,advisor=advisor,source=source,label=label,url=url,notes=body.notes,initials=initials(body.name))
-        session.execute(text("INSERT INTO party_role(tenant_id,party_id,role) VALUES (:tenant,:party,'lead')"),params)
-        number='LEAD-'+str(session.scalar(text("SELECT nextval('seq_lead')")))
-        work=session.scalar(text('''INSERT INTO work_item(tenant_id,number,type,party_id,assignee_id,state,priority,attributes)
-            VALUES (:tenant,:number,'lead',:party,:advisor,'open',3,CAST(:attributes AS jsonb)) RETURNING id'''),
-            dict(params,number=number,attributes=json.dumps(dict(source=source,sourceLabel=label,sourceUrl=url))))
-        session.execute(text('''INSERT INTO lead(work_item_id,tenant_id,source,source_label,source_url,score,rating,stage,stage_label,heat,advisor_id,avatar,initials,description,nba_label,nba_icon)
-            VALUES (:work,:tenant,:source,:label,:url,50,'new lead','new','New inbound','warm',:advisor,'blue',:initials,:notes,'Reach out today','send')'''),dict(params,work=work))
-        for channel in ('whatsapp','sms','email'):
-            session.execute(text('''INSERT INTO party_consent(tenant_id,party_id,channel,opt_in,source) VALUES (:tenant,:party,:channel,true,:origin)'''),dict(params,channel=channel,origin='web_form:'+source))
-        sync_contact(session,params,'email',body.email)
-        sync_contact(session,params,'phone',compose_phone(body.phoneCountryCode,body.phone))
-        session.execute(text('''INSERT INTO activity(tenant_id,work_item_id,party_id,actor_type,actor_party_id,actor_name,verb,detail,tag,payload)
-            VALUES (:tenant,:work,:party,'system',:actor,'System','Lead captured',:detail,'auto',CAST(:payload AS jsonb))'''),
-            dict(params,work=work,actor=actor,detail='New lead via '+label+': '+body.name,payload=json.dumps(dict(when='Just now',quote=body.notes,source=source,sourceUrl=url,ip=ip))))
-        try:
-            with session.begin_nested():evaluate_triggers(session,tenant,dict(type='lead.created',partyId=str(party),workItemId=str(work),source=source))
-        except Exception:pass
-        chat=None
-        if body.leadType=='ai_advisor':
-            question=body.metadata.get('advisorQuestion');recommendation=body.metadata.get('advisorRecommendation')
-            chat=create_session(session,tenant,party,advisor,question if isinstance(question,str) else None,recommendation if isinstance(recommendation,str) else None)
-    emit_event(tenant,'lead.created',dict(leadId=str(work),number=number,name=body.name,email=body.email,phone=body.phone,city=None,program=None,
-        source=source,sourceLabel=label,advisorName=None,stage='new',score=50,heat='warm',rating='new lead'))
-    return dict(ok=True,number=number,**(dict(webChat=chat) if chat else {}))
+        user=SimpleNamespace(tenant_id=tenant,user_id=None)
+        # Match either contact identifier, and refuse to silently merge two people.
+        candidates=session.execute(text(r"""SELECT DISTINCT p.id AS party_id FROM party p
+            WHERE p.tenant_id=:tenant AND p.merged_into_party_id IS NULL AND (
+              (:email<>'' AND (lower(p.email)=:email OR EXISTS(SELECT 1 FROM contact_point cp
+                WHERE cp.tenant_id=:tenant AND cp.party_id=p.id AND cp.kind='email' AND lower(cp.value)=:email AND cp.valid_to IS NULL)))
+              OR (:phone<>'' AND (regexp_replace(COALESCE(p.phone,''),'\D','','g')=:digits
+                OR regexp_replace(COALESCE(p.phone_country_code,''),'\D','','g')||regexp_replace(COALESCE(p.phone,''),'\D','','g')=:digits
+                OR EXISTS(SELECT 1 FROM contact_point cp WHERE cp.tenant_id=:tenant AND cp.party_id=p.id AND cp.kind IN ('phone','whatsapp') AND cp.value=:phone AND cp.valid_to IS NULL))))"""),
+            dict(tenant=tenant,email=contact.email,phone=contact.phone,digits=''.join(c for c in contact.phone if c.isdigit()))).mappings().all()
+        if len(candidates)>1:raise HTTPException(409,'Email and phone match different contacts; review them before importing')
+        target=dict(candidates[0]) if candidates else (target_for_email(session,user,contact.email) if contact.email else target_for_phone(session,user,contact.phone))
+        params=dict(tenant=tenant,party=target['party_id'],name=contact.name,email=contact.email or None,phone=contact.phone or None)
+        # Only fill missing contact data; incoming forms cannot overwrite a known profile.
+        session.execute(text("UPDATE party SET name=CASE WHEN name LIKE 'Unknown %' OR name=email THEN :name ELSE name END,email=COALESCE(email,:email),phone=COALESCE(phone,:phone) WHERE tenant_id=:tenant AND id=:party"),params)
+        source='Website' if body.source.lower() in ('web','website','website_form') else source_group(body.source)
+        result=ensure_lead(session,tenant,target['party_id'],source,body.notes or '')
+        if result['created']:
+            session.execute(text('UPDATE lead SET source_url=:url WHERE tenant_id=:tenant AND work_item_id=:work'),
+                dict(tenant=tenant,work=result['id'],url=source_url(body.pageUrl or body.sourceUrl)))
+    return dict(ok=True,id=str(result['id']),number=result['number'],alreadyLead=not result['created'])
 
 
 @router.post('/intake')
 async def intake(request:Request):
-    if not authorized(request):return dict(ok=True)
+    if not authorized(request):raise HTTPException(401,'Invalid intake key')
     ip=request.client.host if request.client else 'unknown'
-    if not allow('intake:'+ip,10):return dict(ok=True)
+    if not allow('intake:'+ip,10):raise HTTPException(429,'Too many intake requests')
     data=await json_body(request)
     if data.get('company'):return dict(ok=True)
     try:body=IntakeBody.model_validate(data)
     except ValueError:raise HTTPException(400,'Name and a valid email or phone are required') from None
     if not body.email and not body.phone:raise HTTPException(400,'Name and at least one of email or phone are required')
     try:return await run_in_threadpool(capture,body,ip)
-    except Exception:return dict(ok=True)
+    except ValueError:raise HTTPException(400,'Provide a valid name and email or phone') from None

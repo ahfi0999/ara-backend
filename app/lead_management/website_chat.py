@@ -13,7 +13,7 @@ from fastapi import APIRouter,HTTPException,Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from ..config import get_settings
+from ..lead_connection_store import get_settings
 from .database import tenant_session,default_tenant
 
 router=APIRouter(prefix='/api/lead-management/website-chat',tags=['Lead Management website chat'])

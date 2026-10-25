@@ -57,7 +57,8 @@ class LeadIdentity(BaseModel):
 
     def context(self):
         user = dict(id=self.user_id, tenantId=self.tenant_id, email=self.email, name=self.name, role=self.role, active=self.active)
-        return dict(userId=self.user_id, tenantId=self.tenant_id, user=user, permissions=PERMISSIONS)
+        return dict(userId=self.user_id, tenantId=self.tenant_id, user=user,
+                    permissions=['leads.read', 'leads.write'])
 
 
 def identity(row):
