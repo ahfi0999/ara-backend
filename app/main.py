@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import re
 from typing import Annotated
 from fastapi import FastAPI, Depends, Request
 from fastapi.responses import JSONResponse
@@ -11,6 +12,7 @@ from .programs import router as programs_router
 from .dashboard import router as dashboard_router
 from .trainees import router as trainees_router
 from .portals import router as portals_router
+from .learning_playback import router as learning_playback_router
 from .program_actions import router as program_actions_router
 from .reports import router as reports_router
 from .program_content import router as program_content_router
@@ -125,6 +127,7 @@ app.include_router(programs_router)
 app.include_router(dashboard_router)
 app.include_router(trainees_router)
 app.include_router(portals_router)
+app.include_router(learning_playback_router)
 app.include_router(program_actions_router)
 app.include_router(reports_router)
 app.include_router(program_content_router)
@@ -217,9 +220,15 @@ async def invalid_request(request: Request, exc: RequestValidationError):
 @app.middleware('http')
 async def private_responses(request: Request, call_next):
     path = request.url.path.rstrip('/')
+    lead_workspace_route = (
+        (request.method == 'GET' and path == '/api/lead-management/leads')
+        or (request.method in ('GET', 'POST') and path == '/api/lead-management/tasks')
+        or (request.method == 'PATCH' and re.fullmatch(r'/api/lead-management/tasks/[0-9a-fA-F-]{36}', path))
+    )
     # Keep Lead Management limited to Leads and its integrations.
     # The separate LMS fees/dues CRM retains its own admin authorization.
     if ((path == '/api/lead-management' or path.startswith('/api/lead-management/'))
+            and not lead_workspace_route
             and path not in ('/api/lead-management/identity', '/api/lead-management/lms-attendance',
                              '/api/lead-management/dashboard-alerts',
                              '/api/lead-management/leads/intake', '/api/lead-management/webhooks/twilio',

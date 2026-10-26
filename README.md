@@ -291,3 +291,38 @@ external provider callbacks. No live connection is claimed until tested.
 The UI distinguishes setup from verified live delivery. Local development settings
 had no website, Twilio, Google or scheduler credentials during implementation;
 provider registrations and live message delivery have not been verified.
+
+## Learner playback progress
+
+Apply the additive migration before running this feature in a new environment:
+`python scripts/migrate_learning_playback.py --apply --database <approved-database>`.
+Development target `fionalms_dev` has been migrated locally. No QA/production migration
+or deployment is implied.
+
+The authenticated learner API under `/api/lms/trainee/lessons/{topicId}/playback`
+returns saved position and accepts telemetry; `/playback/session` starts a playback
+session. Identity comes only from the verified access token. Each request checks an
+active, unexpired enrollment, a published course and account access restrictions.
+One active playback session per learner prevents competing tabs/devices adding time.
+Sequence numbers make retries idempotent; time credit is capped by server elapsed time.
+
+The player saves every 15 seconds, on pause, topic changes and page exit (best effort).
+It pauses when the browser tab becomes hidden. The last few seconds may be lost after
+a browser crash or failed connection. Failed saves are retried while the page remains
+open; unsaved progress is not persisted to browser storage. Resume position is distinct
+from actual playback time and unique watched intervals. A lesson completes at 90%
+unique coverage; seeking and replaying the same section cannot satisfy that threshold.
+Course percentage is completed lessons / current total lessons. Lessons without video
+are not automatically marked complete. Completed lessons remain completed on replay.
+
+`TopicProgress` feeds module progress, watched hours and course resume; `Enrollment`
+feeds trainee/trainer dashboards and report completion rates. Hours use two decimals.
+Replays increase actual watched time, not unique completion. A daily AppEvent records
+learning activity for active-user reports. Browser telemetry is not an exam/proctoring
+or anti-tampering guarantee. Vimeo duration is supplied by the embedded player; replacing
+a lesson's video with a different duration requires an explicit progress reset policy.
+No Vimeo API token is needed for embedded player callbacks, provided embedding is allowed.
+
+Verification: `PLAYBACK_DB_TESTS=1 python -m pytest tests/test_learning_playback.py
+ tests/test_portals.py tests/test_program_content_order.py -q` (PowerShell: set the env
+variable separately). Database test writes run inside rollback-only transactions.

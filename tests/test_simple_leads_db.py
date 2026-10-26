@@ -78,10 +78,12 @@ def test_conversion_creates_one_enrollment_and_retry_uses_receipt(monkeypatch):
     with engine().connect() as connection:
         transaction=connection.begin()
         try:
-            for table in ['User','TrainerProfile','TrainingProgram','TrainingBatch','Enrollment','LeadConversion']:
+            for table in ['User','TrainerProfile','TrainingProgram','TrainingBatch','Enrollment','LeadConversion','CRM']:
                 connection.exec_driver_sql(f'CREATE TEMP TABLE "{table}" (LIKE public."{table}" INCLUDING ALL) ON COMMIT DROP')
             connection.exec_driver_sql('CREATE TEMP SEQUENCE trainee_id_sequence')
             connection.exec_driver_sql('CREATE TEMP SEQUENCE test_enrollment_id')
+            connection.exec_driver_sql('CREATE TEMP SEQUENCE test_crm_id')
+            connection.exec_driver_sql('ALTER TABLE "CRM" ALTER COLUMN id SET DEFAULT nextval(\'test_crm_id\')')
             connection.exec_driver_sql('ALTER TABLE "Enrollment" ALTER COLUMN id SET DEFAULT nextval(\'test_enrollment_id\')')
             connection.exec_driver_sql('''INSERT INTO "TrainingProgram" (id,title,description,picture,"updatedAt") VALUES (1,'Test course','','',now())''')
             connection.exec_driver_sql('''INSERT INTO "TrainingBatch" (id,name,"trainingProgramId",status,capacity)
@@ -104,6 +106,15 @@ def test_conversion_creates_one_enrollment_and_retry_uses_receipt(monkeypatch):
             assert connection.exec_driver_sql('SELECT count(*) FROM "LeadConversion"').scalar()==1
             assert connection.exec_driver_sql('SELECT "trainingBatchId" FROM "Enrollment"').scalar()==2
             assert first['snapshot']['source']=='Email'
+            crm = connection.exec_driver_sql('SELECT * FROM "CRM"').mappings().one()
+            assert crm['userId'] == 'test-user'
+            assert crm['enrollmentId'] == first['enrollmentId']
+            # Retrying conversion must preserve real financial details.
+            connection.exec_driver_sql('UPDATE "CRM" SET "totalFee"=10000,paid=2500,due=7500')
+            session.expire_all()
+            conversion.enroll_lead(*args)
+            assert connection.exec_driver_sql('SELECT paid FROM "CRM"').scalar() == 2500
+            assert connection.exec_driver_sql('SELECT count(*) FROM "CRM"').scalar() == 1
             session.close()
         finally: transaction.rollback()
 

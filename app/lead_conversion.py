@@ -12,7 +12,8 @@ from fastapi import HTTPException
 from sqlalchemy import select, text
 from .config import get_settings
 from .identity_admin import management_get, management_list, management_write
-from .models import Enrollment, TrainingProgram
+from .models import Enrollment, TrainingProgram, User
+from .crm_linking import link_enrollment
 from .orm import unit_of_work
 from .trainee_access import six_months
 from .user_admin import roles_list, sync_role
@@ -30,6 +31,8 @@ def enroll_lead(lead, tenant, program_id, batch_id, principal):
         if receipt:
             if receipt['trainingProgramId'] != program_id or receipt['trainingBatchId'] != batch_id:
                 raise HTTPException(409, 'This lead is already converted. Manage further enrollment changes from Trainees.')
+            link_enrollment(db, db.get(Enrollment, receipt['enrollmentId']),
+                            db.get(User, receipt['userId']), db.get(TrainingProgram, program_id), lead.get('phone'))
             return dict(receipt)
         # Same lock convention as existing CRM onboarding prevents duplicate accounts.
         db.execute(text('SELECT pg_advisory_xact_lock(hashtextextended(:email,0))'), {'email': email})
@@ -89,6 +92,7 @@ def enroll_lead(lead, tenant, program_id, batch_id, principal):
             db.flush()
         if uid not in (program.users or []):
             program.users = [*(program.users or []), uid]
+        link_enrollment(db, enrollment, db.get(User, uid), program, lead.get('phone'))
         snapshot = {k: lead.get(k) for k in ('name', 'email', 'phone', 'source', 'program', 'number')}
         result = db.execute(text('''INSERT INTO "LeadConversion"
             ("tenantId","leadId","userId","enrollmentId","trainingProgramId","trainingBatchId","actorId",snapshot)

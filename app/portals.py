@@ -94,10 +94,12 @@ def trainee_dashboard(subject: str):
             SELECT
               (SELECT count(*) FROM "TrainingCertificate" WHERE "userId"=%s
                 AND "revokedAt" IS NULL) AS "trainingCertificates",
-              (SELECT round(COALESCE(sum("secondsWatched"),0)::numeric/3600,1)::float
+              (SELECT round(COALESCE(sum("secondsWatched"),0)::numeric/3600,2)::float
                 FROM "TopicProgress" WHERE "userId"=%s) AS "hoursWatched",
+              (SELECT COALESCE(sum("secondsWatched"),0)::bigint
+                FROM "TopicProgress" WHERE "userId"=%s) AS "secondsWatched",
               (SELECT max("createdAt") FROM "AppEvent" WHERE "userId"=%s) AS "lastActivityAt"
-        ''', (subject, subject, subject)).fetchone())
+        ''', (subject, subject, subject, subject)).fetchone())
         resume = connection.execute('''
             SELECT p.id AS "trainingProgramId", p.title, p.picture, e."progressPct",
               t."topicId" AS "resumeTopicId", t.title AS "resumeTopicTitle",
@@ -190,7 +192,7 @@ def trainee_progress(subject: str, program_id: int):
     import math
     enrollment.update(modules=modules, topicCount=count, topicsCompleted=completed,
         topicsRemaining=max(count-completed, 0),
-        hoursWatched=math.floor(sum(p['secondsWatched'] for p in progress)/360+0.5)/10,
+        hoursWatched=math.floor(sum(p['secondsWatched'] for p in progress)/36+0.5)/100,
         trainingCertificateSerial=certificate['serial'] if certificate else None,
         nextTopicId=next((t['id'] for m in modules for t in m['topics'] if not t['completed']), None))
     return enrollment

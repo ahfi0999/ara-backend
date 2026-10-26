@@ -7,6 +7,7 @@ def test_player_uses_saved_module_order_with_stable_unspecified_modules():
             self.sql = sql
             return self
         def fetchone(self):
+            if 'TopicProgress' in self.sql: return {'topicId': 2}
             return {'id': 1, 'modulesOrder': [30, 10], 'resumeFiles': []}
         def fetchall(self):
             if 'FROM "Module"' in self.sql:
@@ -17,3 +18,5 @@ def test_player_uses_saved_module_order_with_stable_unspecified_modules():
     result = read_content(DB(), 1, 'trainee')
     assert [m['id'] for m in result['modules']] == [30, 10, 20, 40]
     assert [t['id'] for t in result['modules'][1]['topics']] == [1, 2]
+
+    assert result['resumeTopicId'] == 2

@@ -195,6 +195,25 @@ class ConvertBody(BaseModel):
     confirmed: Literal[True]
 
 
+class PipelineBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    heat: Literal['cold', 'warm', 'hot']
+    leadStatus: Literal['new', 'contacted', 'interested', 'interested_in_demo', 'lost_lead']
+
+
+@router.patch('/{lead_id}/pipeline')
+def update_pipeline(lead_id: UUID, body: PipelineBody, user: LeadAdmin):
+    from .lead_management.lead_edit import LeadPatch, perform_edit
+    with tenant_session(user.tenant_id) as session:
+        lead = load_lead(session, user, lead_id, True)
+        with unit_of_work() as db:
+            converted = str(lead_id) in conversions(db, user.tenant_id)
+        if converted or lead['status'] == 'enrolled':
+            raise HTTPException(409, 'This lead is enrolled. Manage the trainee in the LMS.')
+        # Only interest and contact progress; enrollment and fees keep their own workflow.
+        return perform_edit(session, str(lead_id), LeadPatch(**body.model_dump()), user)
+
+
 @router.post('/{lead_id}/convert')
 def convert(lead_id: UUID, body: ConvertBody, user: LeadAdmin,
             principal: Annotated[Principal,Depends(require_permission('admin:dashboards'))]):

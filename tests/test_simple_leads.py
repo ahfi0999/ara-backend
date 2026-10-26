@@ -25,17 +25,20 @@ def test_input_requires_contact_valid_email_and_explicit_enrollment():
         with pytest.raises(ValueError): ConvertBody(**values)
 
 
-def test_crm_is_blocked_even_for_an_admin_and_lms_remains_available():
+def test_full_lead_workspace_is_blocked_but_fees_crm_is_available_to_admin():
     app.dependency_overrides[authenticate] = lambda: Principal(subject='admin', permissions=frozenset({'admin:dashboards'}))
     try:
         with TestClient(app) as client:
-            for path in ['/api/lead-management/cases','/api/lead-management/leads',
-                         '/api/lead-management/agents','/api/lead-management/cron/campaigns',
-                         '/api/lms/crm','/api/lms/crm/1/onboard']:
+            for path in ['/api/lead-management/cases',
+                         '/api/lead-management/agents','/api/lead-management/cron/campaigns']:
                 for method in ('GET','POST','DELETE'):
                     assert client.request(method,path).status_code == 403
+            assert client.post('/api/lead-management/leads', json={}).status_code == 403
+            assert client.patch('/api/lead-management/leads/11111111-1111-4111-8111-111111111111', json={}).status_code == 403
             assert client.get('/api/me').status_code == 200
             assert client.get('/health/live').status_code == 200
+            assert client.post('/api/lms/crm', data={}).status_code == 422
+            assert client.post('/api/lms/crm/1/onboard', json={}).status_code == 422
     finally: app.dependency_overrides.clear()
 
 
@@ -45,6 +48,16 @@ def test_new_lead_api_requires_admin():
         app.dependency_overrides[authenticate] = lambda: Principal(subject='trainee',permissions=frozenset())
         try: assert client.get('/api/lms/leads').status_code == 403
         finally: app.dependency_overrides.clear()
+
+
+def test_fees_crm_still_requires_admin():
+    with TestClient(app) as client:
+        assert client.get('/api/lms/crm/overview').status_code == 401
+        app.dependency_overrides[authenticate] = lambda: Principal(subject='trainee',permissions=frozenset())
+        try:
+            assert client.get('/api/lms/crm/overview').status_code == 403
+        finally:
+            app.dependency_overrides.clear()
 
 
 @pytest.fixture
@@ -67,6 +80,7 @@ def setup_conversion(monkeypatch):
     write = Mock()
     monkeypatch.setattr(conversion,'management_write',write)
     monkeypatch.setattr(conversion,'sync_role',Mock())
+    monkeypatch.setattr(conversion,'link_enrollment',Mock())
     return db,result,program,write,receipt
 
 

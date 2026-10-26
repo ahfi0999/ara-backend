@@ -86,6 +86,11 @@ def read_content(db, program_id: int, subject: str | None = None):
             WHERE t."trainingProgramId"=%s AND t."user"=%s''', (program_id, subject)).fetchall()
         program['trainingTasks'] = [dict(id=t['id'], attachment=dict(id=t['attachmentId'],
             title=t['title'], description=t['description'], file=t['file'])) for t in tasks]
+        last = db.execute('''SELECT r."topicId" FROM "TopicProgress" r JOIN "Topic" t ON t.id=r."topicId"
+            JOIN "Module" m ON m.id=t."modulesId" WHERE r."userId"=%s AND m."trainingProgramId"=%s
+            ORDER BY r."updatedAt" DESC LIMIT 1''', (subject, program_id)).fetchone()
+        program['resumeTopicId'] = last['topicId'] if last else None
+
     return program
 
 
