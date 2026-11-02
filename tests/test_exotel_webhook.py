@@ -21,16 +21,15 @@ def test_call_verification_is_account_bound_and_drops_provider_errors():
         assert get.call_args.args[0].startswith('https://api.in.exotel.com/v1/Accounts/')
 
 
-def test_callback_uses_verified_details_not_unsigned_payload():
+def test_exotel_webhooks_are_closed_while_crm_is_limited_to_leads():
+    # Lead Management is limited to Leads and its integrations: Exotel callbacks are refused
+    # at the gateway, before any provider lookup or processing.
     client=TestClient(app)
-    call={'Sid':SID,'AccountSid':CFG.exotel_sid,'Status':'completed'}
-    with patch.object(exotel_provider,'configured',return_value=CFG),patch.object(exotel_provider,'details',return_value=call) as details,patch.object(webhook,'default_tenant',return_value='fixture-tenant'),patch.object(webhook,'process') as process:
+    with patch.object(exotel_provider,'configured',return_value=CFG),patch.object(exotel_provider,'details') as details,patch.object(webhook,'process') as process:
         result=client.post('/api/lead-management/webhooks/exotel/status',json={'CallSid':SID,'From':'+19000000000','RecordingUrl':'http://127.0.0.1/secret'})
-        assert result.status_code==200
-        details.assert_called_once_with(SID);process.assert_called_once_with('fixture-tenant',call)
-        details.reset_mock()
-        assert client.get('/api/lead-management/webhooks/exotel/inbound?CallSid=../../secret').status_code==200
-        details.assert_not_called()
+        assert result.status_code==403
+        assert client.get('/api/lead-management/webhooks/exotel/inbound?CallSid=../../secret').status_code==403
+        details.assert_not_called();process.assert_not_called()
 
 
 @pytest.mark.parametrize('raw,expected',[('09876543210','+919876543210'),('0919876543210','+919876543210'),('+919876543210','+919876543210'),('9876543210','+919876543210'),('null',None)])

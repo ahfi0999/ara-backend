@@ -8,3 +8,4 @@ boto3==1.43.111
 SQLAlchemy==2.0.54
 python-multipart==0.0.32
 cryptography==50.0.2
+tzdata==2026.6
