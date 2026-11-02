@@ -1,11 +1,13 @@
+from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, AnyHttpUrl, field_validator
-from .auth import require_permission
+from .auth import Principal, authenticate, require_permission
 from .database import lms_connection
 from .storage import remove_stored_files
+from .trainer_scope import Editor, course_editor, log_change
 
-router = APIRouter(prefix='/api/lms/modules', tags=['Course modules'],
-    dependencies=[Depends(require_permission('update:training-programs'))])
+# Admins edit every course; trainers edit only courses assigned to them (see trainer_scope).
+router = APIRouter(prefix='/api/lms/modules', tags=['Course modules'])
 
 
 class ModuleCreate(BaseModel):
@@ -31,15 +33,18 @@ class ModuleUpdate(BaseModel):
 
 
 @router.post('', status_code=201)
-def create_module(body: ModuleCreate):
+def create_module(body: ModuleCreate, principal: Editor):
     with lms_connection() as db:
         program = db.execute('SELECT id FROM "TrainingProgram" WHERE id=%s FOR UPDATE', (body.trainingProgramId,)).fetchone()
         if not program:
             raise HTTPException(404, 'Training program not found')
+        role = course_editor(db, principal, body.trainingProgramId)
         module = db.execute('''INSERT INTO "Module" (title,"trainingProgramId","updatedAt")
             VALUES (%s,%s,now()) RETURNING *''', (body.title, body.trainingProgramId)).fetchone()
         db.execute('''UPDATE "TrainingProgram" SET "modulesOrder"=array_append(COALESCE("modulesOrder",ARRAY[]::int[]),%s),
             "updatedAt"=now() WHERE id=%s''', (module['id'], body.trainingProgramId))
+        log_change(db, principal, role, 'Course module added',
+            dict(courseId=body.trainingProgramId, moduleId=module['id'], title=body.title))
     return module
 
 
@@ -64,7 +69,8 @@ def delete_topics(db, ids: list[int]):
     return [f['file'] for f in files]
 
 
-@router.delete('/{module_id}')
+# Deleting a module also removes trainee progress on its lessons, so it stays admin-only.
+@router.delete('/{module_id}', dependencies=[Depends(require_permission('update:training-programs'))])
 def delete_module(module_id: int):
     with lms_connection() as db:
         module = lock_module(db, module_id)
@@ -78,15 +84,19 @@ def delete_module(module_id: int):
 
 
 @router.put('/{module_id}')
-def update_module(module_id: int, body: ModuleUpdate):
+def update_module(module_id: int, body: ModuleUpdate, principal: Editor):
     with lms_connection() as db:
         module = lock_module(db, module_id)
         if module['trainingProgramId'] != body.trainingProgramId:
             raise HTTPException(400, 'Module does not belong to this training program')
+        role = course_editor(db, principal, module['trainingProgramId'])
         existing = {t['id'] for t in db.execute('SELECT id FROM "Topic" WHERE "modulesId"=%s', (module_id,)).fetchall()}
         retained = [t.id for t in body.topics if t.id is not None]
         if len(set(retained)) != len(retained) or not set(retained).issubset(existing):
             raise HTTPException(400, 'Invalid topic identifiers for this module')
+        if role == 'trainer' and existing - set(retained):
+            # Removing a lesson deletes trainee progress on it; only an admin may do that.
+            raise HTTPException(403, 'Only an admin can remove existing lessons')
         files = delete_topics(db, list(existing - set(retained)))
         db.execute('UPDATE "Module" SET title=%s,"updatedAt"=now() WHERE id=%s', (body.title, module_id))
         for topic in body.topics:
@@ -95,5 +105,7 @@ def update_module(module_id: int, body: ModuleUpdate):
                 db.execute('INSERT INTO "Topic" (title,"videoLink","modulesId") VALUES (%s,%s,%s)', (topic.title, video, module_id))
             else:
                 db.execute('UPDATE "Topic" SET title=%s,"videoLink"=%s WHERE id=%s AND "modulesId"=%s', (topic.title, video, topic.id, module_id))
+        log_change(db, principal, role, 'Course module updated',
+            dict(courseId=module['trainingProgramId'], moduleId=module_id, title=body.title, lessons=len(body.topics)))
     remove_stored_files(files)
     return {'message': 'Module updated'}

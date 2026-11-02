@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     zoom_redirect_uri: str = ''
     zoom_token_encryption_key: str = ''
     zoom_webhook_secret_token: str = ''
+    # Class recordings: Zoom cloud recordings are copied to Vimeo and shown to the batch.
+    vimeo_access_token: str = ''
+    vimeo_embed_domains: str = 'localhost'  # comma-separated hosts allowed to embed the videos
+    recording_sync_minutes: int = 0  # >0 runs the recording check in-process every N minutes
+    recording_lookback_days: int = 30
     openai_api_key: str = ''
     openai_inbox_model: str = 'gpt-5.6-terra'
     inbox_ai_assist_enabled: str = ''
@@ -62,6 +67,17 @@ class Settings(BaseSettings):
     exotel_allowed_ips: str = ''
     blob_read_write_token: str = ''
     intake_api_key: str = ''
+    lead_public_base_url: str = ''
+    lead_connection_encryption_key: str = ''
+    interakt_webhook_secret: str = ''
+    meta_app_secret: str = ''
+    meta_verify_token: str = ''
+    meta_whatsapp_business_account_id: str = ''
+    meta_whatsapp_phone_number_id: str = ''
+    meta_page_id: str = ''
+    meta_page_access_token: str = ''
+    meta_lead_form_ids: str = ''
+    meta_graph_version: str = ''
     cron_secret: str = ''
     anthropic_api_key: str = ''
     anthropic_model: str = ''

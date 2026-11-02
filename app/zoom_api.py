@@ -12,8 +12,8 @@ from sqlalchemy.exc import IntegrityError
 from .auth import Principal, require_permission
 from .orm import unit_of_work
 from .config import get_settings
-from .zoom_security import seal
-from .zoom_client import zoom_config, request_tokens, zoom_get_with_token, zoom_get, Reauthorize
+from .zoom_security import encryption_key, seal
+from .zoom_client import zoom_config, request_tokens, s2s_token, zoom_get_with_token, zoom_get, Reauthorize
 
 router = APIRouter(prefix='/api/lms/zoom', tags=['Zoom'])
 Admin = Annotated[Principal, Depends(require_permission('admin:dashboards'))]
@@ -70,6 +70,44 @@ def callback(body: Callback, principal: Admin):
             "expiresAt"=EXCLUDED."expiresAt",scopes=EXCLUDED.scopes,status='CONNECTED',"authorizedAt"=NOW(),"updatedAt"=NOW()'''),
             {'id': uuid4().hex, 'account': profile['account_id'], 'label': profile['email'], 'actor': principal.subject,
              'credentials': seal(tokens), 'expires': datetime.now(timezone.utc) + timedelta(seconds=tokens['expires_in']), 'scopes': tokens['scope']})
+    return {'message': 'Zoom account connected'}
+
+
+class ServerToServer(StrictBody):
+    accountId: str = Field(min_length=5, max_length=100, pattern=r'^[A-Za-z0-9_\-]+$')
+    clientId: str = Field(min_length=5, max_length=200, repr=False)
+    clientSecret: str = Field(min_length=5, max_length=200, repr=False)
+    label: str = Field(default='', max_length=120)
+
+
+@router.post('/accounts/server-to-server', status_code=201)
+def add_server_to_server(body: ServerToServer, principal: Admin):
+    """Connect a Zoom account with its own Server-to-Server OAuth app keys.
+
+    No browser sign-in or public callback is needed, so accounts can be swapped at any time:
+    add the new account here and deactivate the old one. Keys are stored encrypted.
+    """
+    encryption_key()
+    try:
+        token, expires = s2s_token(body.accountId, body.clientId, body.clientSecret)
+    except Reauthorize:
+        raise HTTPException(400, 'Zoom rejected these keys. Check the Account ID, Client ID and Client Secret, and that the app is activated') from None
+    label = body.label
+    try:
+        profile = zoom_get_with_token('/users/me', token)
+        if isinstance(profile, dict) and isinstance(profile.get('email'), str) and not label:
+            label = profile['email']
+    except (Reauthorize, HTTPException):
+        pass  # The user:read scope is optional; recordings only need cloud_recording scopes.
+    credentials = {'type': 's2s', 'client_id': body.clientId, 'client_secret': body.clientSecret, 'access_token': token}
+    with unit_of_work() as session:
+        session.execute(text('''INSERT INTO "ZoomAccount" (id,"zoomAccountId",label,"connectedBy",credentials,"expiresAt",scopes,status,"authorizedAt","createdAt","updatedAt")
+            VALUES (:id,:account,:label,:actor,:credentials,:expires,:scopes,'CONNECTED',NOW(),NOW(),NOW())
+            ON CONFLICT ("zoomAccountId") DO UPDATE SET label=EXCLUDED.label,"connectedBy"=EXCLUDED."connectedBy",credentials=EXCLUDED.credentials,
+            "expiresAt"=EXCLUDED."expiresAt",scopes=EXCLUDED.scopes,status='CONNECTED',"authorizedAt"=NOW(),"updatedAt"=NOW()'''),
+            {'id': uuid4().hex, 'account': body.accountId, 'label': label or f'Zoom account {body.accountId[-4:]}',
+             'actor': principal.subject, 'credentials': seal(credentials),
+             'expires': datetime.now(timezone.utc) + timedelta(seconds=expires), 'scopes': 'server-to-server'})
     return {'message': 'Zoom account connected'}
 
 
@@ -180,11 +218,16 @@ def overview(principal: Admin):
         zoom_config()
     except HTTPException:
         configured = False
+    keysReady = True  # Server-to-Server accounts need only the encryption key, not a public callback.
+    try:
+        encryption_key()
+    except HTTPException:
+        keysReady = False
     with unit_of_work() as session:
         def rows(sql):
             return [dict(item) for item in session.execute(text(sql)).mappings()]
         accounts = rows('SELECT id,label,"zoomAccountId",status FROM "ZoomAccount" ORDER BY "createdAt" DESC')
-        batches = rows('''SELECT b.id::text AS value,p.title || ' / ' || b.name AS label FROM "TrainingBatch" b JOIN "TrainingProgram" p ON p.id=b."trainingProgramId" WHERE b.status IN ('UPCOMING','RUNNING') AND NOT p.archived''')
+        batches = rows('''SELECT b.id::text AS value,b.name || ' · ' || p.title AS label FROM "TrainingBatch" b JOIN "TrainingProgram" p ON p.id=b."trainingProgramId" WHERE b.status IN ('UPCOMING','RUNNING') AND NOT p.archived''')
         trainers = rows('SELECT t."userId" AS value,u.name AS label FROM "TrainerProfile" t JOIN "User" u ON u.id=t."userId" WHERE t.active')
         sessions = rows('''SELECT s.id,s.title,s."accountId",s."meetingId",s."meetingUuid",s."scheduledStart",b.name AS batch FROM "ZoomSession" s JOIN "TrainingBatch" b ON b.id=s."trainingBatchId" ORDER BY s."scheduledStart" DESC LIMIT 100''')
         events = rows('SELECT id,event,"zoomAccountId","meetingId","meetingUuid","occurredAt" FROM "ZoomWebhookEvent" ORDER BY "receivedAt" DESC LIMIT 100')
@@ -192,4 +235,4 @@ def overview(principal: Admin):
         item['scheduledStart'] = item['scheduledStart'].replace(tzinfo=timezone.utc)
     for item in events:
         item['occurredAt'] = item['occurredAt'].replace(tzinfo=timezone.utc)
-    return dict(configured=configured, webhookConfigured=bool(get_settings().zoom_webhook_secret_token), accounts=accounts, batches=batches, trainers=trainers, sessions=sessions, events=events)
+    return dict(configured=configured, keysReady=keysReady, webhookConfigured=bool(get_settings().zoom_webhook_secret_token), accounts=accounts, batches=batches, trainers=trainers, sessions=sessions, events=events)

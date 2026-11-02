@@ -1,5 +1,6 @@
 import re
 from typing import Annotated
+from .user_directory import UserStatus, directory, filter_users
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -10,6 +11,8 @@ from .identity_admin import management_get, management_patch, management_write, 
 from .models import User
 from .orm import unit_of_work
 from .config import get_settings
+from .trainee_access import TraineeProfile
+from .admin_activity import record_activity
 
 router = APIRouter(prefix='/api/lms/users', tags=['Users and roles'])
 LMS_ROLES = {'admin', 'trainee', 'trainer', 'reporter'}
@@ -104,27 +107,13 @@ def accessible_content(principal: Annotated[Principal, Depends(require_permissio
 
 
 @router.get('/list-with-roles', dependencies=[Depends(require_permission('admin:dashboards'))])
-def users(page: Annotated[int, Query(ge=0, le=39)] = 0,
-          search: Annotated[str, Query(max_length=200)] = '', role: str = ''):
-    role_rows = roles_list()
-    mapping = {}
-    for r in role_rows:
-        for u in management_list('roles/' + quote(r['id'], safe='') + '/users'):
-            mapping[u['user_id']] = {'roleId': r['id'], 'roleName': r['name']}
-    params = {'per_page': 25, 'page': page, 'include_totals': 'true',
-        'fields': 'user_id,name,email,picture,last_login,blocked,email_verified,created_at'}
-    if search:
-        # Escape Lucene operators while keeping the existing contains search.
-        escaped = re.sub(r'([+\-!(){}\[\]^"~*?:\\/\s])', r'\\\1', search)
-        params.update(q=f'name:*{escaped}* OR email:*{escaped}*', search_engine='v3')
-    response = management_get('users', params)
-    source = response if isinstance(response, list) else response.get('users', [])
-    rows = [dict(id=u['user_id'], name=u.get('name'), email=u.get('email'), picture=u.get('picture'),
-        lastLogin=u.get('last_login'), blocked=u.get('blocked', False), emailVerified=u.get('email_verified'),
-        createdAt=u.get('created_at'), role=mapping.get(u['user_id'])) for u in source]
-    if role:
-        rows = [u for u in rows if (u['role'] or {}).get('roleName') == role.lower()]
-    return {'result': 'success', 'users': rows, 'total': response.get('total', len(rows)) if isinstance(response, dict) else len(rows), 'roles': role_rows}
+def users(page: Annotated[int, Query(ge=0, le=9999)] = 0,
+          search: Annotated[str, Query(max_length=200)] = '', role: str = '',
+          status: UserStatus | None = None):
+    rows, role_rows = directory()
+    filtered = filter_users(rows, search, role.lower(), status)
+    return {'result': 'success', 'users': filtered[page*25:(page+1)*25],
+        'total': len(filtered), 'roles': role_rows}
 
 
 class BlockBody(BaseModel):
@@ -134,8 +123,16 @@ class BlockBody(BaseModel):
 
 
 @router.post('/block', dependencies=[Depends(require_permission('admin:dashboards'))])
-def block(body: BlockBody):
-    management_patch('users/' + quote(body.userId, safe=''), {'blocked': body.blocked})
+def block(body: BlockBody, principal: Annotated[Principal, Depends(authenticate)]):
+    from .database import lms_connection
+    # Persist the block in the same transaction as the identity operation so
+    # existing LMS sessions cannot continue reading course content after blocking.
+    with lms_connection() as db:
+        db.execute('''INSERT INTO "TraineeAccessState" ("userId","identityBlocked") VALUES (%s,%s)
+            ON CONFLICT ("userId") DO UPDATE SET "identityBlocked"=EXCLUDED."identityBlocked","updatedAt"=now()''',
+            (body.userId, body.blocked))
+        management_patch('users/' + quote(body.userId, safe=''), {'blocked': body.blocked})
+        record_activity(db, principal, body.userId, 'Account blocked' if body.blocked else 'Account unblocked', {})
     return {'result': 'success', 'blocked': body.blocked}
 
 
@@ -207,18 +204,20 @@ def sync_role(db, user_id, user, name):
 
 
 @router.post('/assign-role', dependencies=[Depends(require_permission('admin:dashboards'))])
-def assign_role(body: RoleBody):
+def assign_role(body: RoleBody, principal: Annotated[Principal, Depends(authenticate)]):
     name = selected_role(body.roleId)
     path = 'users/' + quote(body.userId, safe='')
     profile = management_get(path, {})
     apply_primary_role(body.userId, body.roleId, name)
     with unit_of_work() as db:
         sync_role(db, body.userId, profile, name)
+        record_activity(db, principal, body.userId, 'Account role updated', {'role': name}, orm=True)
     return {'result': 'success', 'message': 'Primary role updated. The user must sign out and sign in for refreshed permissions.'}
 
 
 @router.patch('/{user_id}', dependencies=[Depends(require_permission('admin:dashboards'))])
-def update_user(body: UpdateBody, user_id: Annotated[str, Path(min_length=1, max_length=255)]):
+def update_user(body: UpdateBody, user_id: Annotated[str, Path(min_length=1, max_length=255)],
+                principal: Annotated[Principal, Depends(authenticate)]):
     if body.name is None and body.email is None and body.password is None and body.roleId is None:
         raise HTTPException(400, 'Provide at least one user field to update')
 
@@ -240,6 +239,8 @@ def update_user(body: UpdateBody, user_id: Annotated[str, Path(min_length=1, max
     if body.roleId is not None:
         role_name_value = apply_primary_role(user_id, body.roleId)
     with unit_of_work() as db:
+        record_activity(db, principal, user_id, 'Account updated',
+            {'fields': sorted(body.model_fields_set)}, orm=True)
         local = db.get(User, user_id)
         if role_name_value:
             sync_role(db, user_id, final_profile, role_name_value)
@@ -252,6 +253,7 @@ def update_user(body: UpdateBody, user_id: Annotated[str, Path(min_length=1, max
 
 def remove_lms_profile(user_id):
     with unit_of_work() as db:
+        db.execute(text('DELETE FROM "TraineeAccessState" WHERE "userId"=:id'), {'id': user_id})
         db.execute(text('UPDATE "TrainingProgram" SET users=array_remove(users,:id) WHERE :id = ANY(users)'), {'id': user_id})
         # Remove dependent LMS records before removing the identity mirror.
         for table in ('"TrainingCertificate"', '"TopicProgress"', '"Enrollment"', '"TrainerProfile"', '"AppEvent"'):
@@ -284,6 +286,9 @@ class CreateBody(BaseModel):
     password: str = Field(min_length=8, max_length=128, repr=False)
     name: str = Field(min_length=1, max_length=200)
     roleId: str = Field(min_length=1, max_length=255)
+    profile: TraineeProfile | None = None
+    phone: str = Field(default='', max_length=40)
+    address: str = Field(default='', max_length=1000)
 
     @field_validator('email')
     @classmethod
@@ -294,13 +299,22 @@ class CreateBody(BaseModel):
 
 
 @router.post('/create', dependencies=[Depends(require_permission('create:users'))])
-def create_user(body: CreateBody):
+def create_user(body: CreateBody, principal: Annotated[Principal, Depends(authenticate)]):
     name = selected_role(body.roleId)
+    if name == 'trainee' and body.profile is None:
+        raise HTTPException(422, 'Complete the required trainee profile fields')
+    display_name = f'{body.profile.firstName} {body.profile.lastName}' if name == 'trainee' else body.name
     user = management_write('POST', 'users', {'email': body.email, 'password': body.password,
-        'name': body.name, 'email_verified': True, 'connection': get_settings().auth0_db_connection_name})
+        'name': display_name, 'email_verified': True, 'connection': get_settings().auth0_db_connection_name,
+        **({'user_metadata': {'phoneNumber': body.phone.strip(), 'address': body.address.strip()}} if name == 'trainer' else {})})
     user_id = user['user_id']
     management_write('POST', 'users/' + quote(user_id, safe='') + '/roles', {'roles': [body.roleId]})
     with unit_of_work() as db:
-        sync_role(db, user_id, {'name': body.name, 'email': body.email}, name)
+        sync_role(db, user_id, {'name': display_name, 'email': body.email}, name)
+        if name == 'trainee':
+            db.execute(text('''INSERT INTO "TraineeAccessState" ("userId",profile) VALUES (:id,CAST(:profile AS jsonb))
+                ON CONFLICT ("userId") DO UPDATE SET profile=EXCLUDED.profile,"updatedAt"=now()'''),
+                {'id': user_id, 'profile': body.profile.model_dump_json()})
         trainee_id = db.get(User, user_id).traineeId
-    return {'result': 'success', 'traineeId': trainee_id if name == 'trainee' else None}
+        record_activity(db, principal, user_id, 'Account created', {'role': name}, orm=True)
+    return {'result': 'success', 'userId': user_id, 'traineeId': trainee_id if name == 'trainee' else None}

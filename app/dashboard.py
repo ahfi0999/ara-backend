@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 from .auth import require_permission
 from .database import lms_connection
 from .identity_admin import management_get
+from .dashboard_overview import overview
 
 router = APIRouter(prefix='/api/lms/admin', tags=['LMS administration'],
                    dependencies=[Depends(require_permission('admin:dashboards'))])
@@ -66,7 +67,7 @@ def dashboard():
                     enrolledThisWeek=trend(enrollment['week'], enrollment['previous_week']),
                     completions=trend(enrollment['completed_week'], enrollment['completed_previous']),
                     trainingCertificatesIssued=trend(certificates['week'], certificates['previous'])))
-    return dict(stats=stats, breakdown=breakdown, monthly=monthly, activity=activity, draftTrainingPrograms=programs['drafts'])
+    return dict(stats=stats, overview=overview(), breakdown=breakdown, monthly=monthly, activity=activity, draftTrainingPrograms=programs['drafts'])
 
 
 def format_date(value):
@@ -105,5 +106,5 @@ def admin_home():
             enrolledTrainingPrograms=[e['title'] for e in mine], isBlocked=bool(user.get('blocked'))))
     expiring.sort(key=lambda row: (row['daysRemaining'] is None, row['daysRemaining'] or 0))
     activity_keys = ('id', 'name', 'email', 'userId', 'trainingProgramTitle', 'enrolledAt')
-    return dict(stats=data['stats'], totalTrainingPrograms=data['stats']['totalTrainingPrograms'],
+    return dict(stats=data['stats'], overview=data['overview'], totalTrainingPrograms=data['stats']['totalTrainingPrograms'],
         expiringUsers=expiring[:10], recentEnrollments=[{k: row[k] for k in activity_keys} for row in data['activity'][:4]])

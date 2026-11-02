@@ -38,6 +38,9 @@ def authenticate(credentials: Annotated[HTTPAuthorizationCredentials | None, Dep
         claims = jwt.decode(
             credentials.credentials, key.key, algorithms=['RS256'],
             audience=settings.auth0_audience, issuer=issuer,
+            # Auth0 can issue a token slightly ahead of this server's clock.
+            # Keep validation enabled, allowing only a small clock difference.
+            leeway=5,
             options={'require': ['exp', 'iat', 'sub', 'iss', 'aud']},
         )
         if not isinstance(claims.get('sub'), str) or not claims['sub']:

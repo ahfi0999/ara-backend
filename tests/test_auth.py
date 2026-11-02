@@ -57,6 +57,21 @@ def test_forged_signature_denied(client):
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     assert http.get('/api/me', headers={'Authorization': 'Bearer ' + token(other)}).status_code == 401
 
+
+def test_fresh_token_with_small_clock_difference(client):
+    http, key = client
+    issued = datetime.now(timezone.utc) + timedelta(seconds=2)
+    response = http.get('/api/me', headers={'Authorization': 'Bearer ' + token(key, iat=issued, nbf=issued)})
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize('claim,offset', [('iat', 30), ('nbf', 30), ('exp', -30)])
+def test_token_outside_clock_tolerance_is_denied(client, claim, offset):
+    http, key = client
+    value = datetime.now(timezone.utc) + timedelta(seconds=offset)
+    response = http.get('/api/me', headers={'Authorization': 'Bearer ' + token(key, **{claim: value})})
+    assert response.status_code == 401
+
 def test_non_admin_cannot_list_admin_programs(client):
     http, key = client
     for path in ['training-programs', 'dashboard', 'trainees', 'home', 'trainers', 'trainer-setup']:

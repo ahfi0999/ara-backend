@@ -110,3 +110,24 @@ def test_rate_limit_retry_is_bounded():
         assert identity._management_get('users', {}) == []
         assert get.call_count == 2
         wait.assert_called_once_with(1)
+
+
+@pytest.mark.parametrize('operation', ['patch', 'write'])
+def test_successful_mutations_clear_both_directory_caches(operation):
+    import httpx
+    from app import user_directory
+
+    identity._directory_cache['stale'] = (0, [])
+    response = httpx.Response(200, json={'user_id': 'qa'}, request=httpx.Request(
+        'PATCH', 'https://tenant.test/api/v2/users/qa'))
+    with patch.object(identity, '_management_get', return_value=user('qa', 'Fiona-QA-Users')), \
+         patch.object(identity, 'management_token', return_value='test'), \
+         patch.object(identity.httpx, 'patch', return_value=response), \
+         patch.object(identity.httpx, 'request', return_value=response), \
+         patch.object(user_directory, 'clear_identity_cache') as clear:
+        if operation == 'patch':
+            identity.management_patch('users/qa', {'name': 'Updated'})
+        else:
+            identity.management_write('PATCH', 'users/qa', {'name': 'Updated'})
+        assert identity._directory_cache == {}
+        clear.assert_called_once_with()

@@ -26,6 +26,7 @@ def sync_enrollments(db):
         parts=(user.name or user.email.split('@')[0]).strip().split()
         status='COMPLETED' if enrollment.status=='COMPLETED' else 'DROPPED' if enrollment.status in ('CANCELLED','EXPIRED') else 'ACTIVE'
         db.add(CRM(firstName=parts[0] if parts else 'Trainee',lastName=' '.join(parts[1:]) or 'Unknown',phoneNumber='Not provided',
+            userId=user.id,enrollmentId=enrollment.id,
             email=user.email,totalFee=0,paid=0,due=0,trainingProgramId=enrollment.trainingProgramId,assignedTrainer='Unassigned',
             status=status,notes=f'Imported from {title} enrollment'))
         db.flush()

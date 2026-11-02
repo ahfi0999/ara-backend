@@ -15,7 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from sqlalchemy import text
 
-from ..config import get_settings
+from ..lead_connection_store import get_settings
 from .database import tenant_session,default_tenant
 from .inbox_send import target_for_phone
 from .exotel_provider import e164
@@ -97,6 +97,12 @@ def process(form):
             VALUES (:tenant,:conv,'inbound',:channel,:sender,:recipient,:body,:sid,'received',CAST(:raw AS jsonb))
             ON CONFLICT(provider_message_id) WHERE provider_message_id IS NOT NULL DO NOTHING RETURNING id'''),dict(params,raw=json.dumps(form)))
         if not message:return
+        # STOP/START control messages update consent without creating a sales lead.
+        if re.sub(r'[.!?,]+$','',body.strip().lower()) not in OUT | IN:
+            from ..lead_capture import ensure_lead
+            captured=ensure_lead(session,tenant,target['party_id'],'WhatsApp' if channel=='whatsapp' else 'Phone',body)
+            target['work_item_id']=captured['id']
+            session.execute(text('UPDATE tw_conversation SET is_unlinked=false WHERE tenant_id=:tenant AND id=:conv'),params)
         session.execute(text('''UPDATE tw_conversation SET last_message_text=:body,last_message_at=now(),last_inbound_at=now(),unread_count=unread_count+1,updated_at=now()
             WHERE tenant_id=:tenant AND id=:conv'''),params)
         extensions={'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp','video/mp4':'mp4','video/3gpp':'3gp','audio/mpeg':'mp3','audio/mp4':'m4a','audio/amr':'amr','audio/ogg':'ogg','application/pdf':'pdf','application/zip':'zip','text/plain':'txt'}

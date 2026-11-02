@@ -8,7 +8,7 @@ from uuid import UUID
 import httpx
 from fastapi import HTTPException
 from sqlalchemy import text
-from ..config import get_settings
+from ..lead_connection_store import get_settings
 from .database import tenant_session
 
 

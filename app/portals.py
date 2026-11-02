@@ -1,9 +1,11 @@
 """Role portals. Identity always comes from the verified access token."""
 from typing import Annotated
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 from .auth import Principal, authenticate, require_permission
 from .database import lms_connection
+from .trainee_access import access_restricted
 
 router = APIRouter(prefix='/api/lms', tags=['Portals'])
 
@@ -68,7 +70,7 @@ def trainee_dashboard(subject: str):
     with lms_connection() as connection:
         programs = connection.execute('''
             SELECT e.id AS "enrollmentId", p.id AS "trainingProgramId",
-              p.title, p.description, p.picture, e.status, e."progressPct",
+              p.title, p.description, p.picture, p.archived, e.status, e."progressPct",
               e."enrolledAt", e."startedAt", e."completedAt", e."expiresAt",
               (SELECT count(*) FROM "Module" m WHERE m."trainingProgramId"=p.id) AS "moduleCount",
               (SELECT count(*) FROM "Topic" t JOIN "Module" m ON m.id=t."modulesId"
@@ -92,10 +94,12 @@ def trainee_dashboard(subject: str):
             SELECT
               (SELECT count(*) FROM "TrainingCertificate" WHERE "userId"=%s
                 AND "revokedAt" IS NULL) AS "trainingCertificates",
-              (SELECT round(COALESCE(sum("secondsWatched"),0)::numeric/3600,1)::float
+              (SELECT round(COALESCE(sum("secondsWatched"),0)::numeric/3600,2)::float
                 FROM "TopicProgress" WHERE "userId"=%s) AS "hoursWatched",
+              (SELECT COALESCE(sum("secondsWatched"),0)::bigint
+                FROM "TopicProgress" WHERE "userId"=%s) AS "secondsWatched",
               (SELECT max("createdAt") FROM "AppEvent" WHERE "userId"=%s) AS "lastActivityAt"
-        ''', (subject, subject, subject)).fetchone())
+        ''', (subject, subject, subject, subject)).fetchone())
         resume = connection.execute('''
             SELECT p.id AS "trainingProgramId", p.title, p.picture, e."progressPct",
               t."topicId" AS "resumeTopicId", t.title AS "resumeTopicTitle",
@@ -108,9 +112,17 @@ def trainee_dashboard(subject: str):
               WHERE r."userId"=e."userId" AND r."trainingProgramId"=p.id
               ORDER BY r."updatedAt" DESC LIMIT 1
             ) t ON true
-            WHERE e."userId"=%s AND e.status='ACTIVE'
+            WHERE e."userId"=%s AND e.status='ACTIVE' AND NOT p.archived
+              AND (e."expiresAt" IS NULL OR e."expiresAt">now())
             ORDER BY e."updatedAt" DESC LIMIT 1
         ''', (subject,)).fetchone()
+        restricted = access_restricted(connection, subject)
+        for program in programs:
+            expired = program['expiresAt'] and program['expiresAt'] <= datetime.now(timezone.utc)
+            program['accessRestricted'] = bool(program.pop('archived') or restricted or expired or program['status'] in ('EXPIRED', 'CANCELLED'))
+        stats['inProgress'] = sum(p['status'] == 'ACTIVE' and not p['accessRestricted'] for p in programs)
+        if restricted:
+            resume = None
     return {'trainingPrograms': programs, 'stats': stats, 'resume': resume}
 
 
@@ -141,6 +153,8 @@ def sync_trainee_identity(identity: TraineeIdentity,
 
 def trainee_progress(subject: str, program_id: int):
     with lms_connection() as connection:
+        if access_restricted(connection, subject):
+            return None
         enrollment = connection.execute('''
             SELECT e.status, e."progressPct", e."completedAt", p.id AS "trainingProgramId",
               p.title, p.description, p."modulesOrder"
@@ -178,7 +192,7 @@ def trainee_progress(subject: str, program_id: int):
     import math
     enrollment.update(modules=modules, topicCount=count, topicsCompleted=completed,
         topicsRemaining=max(count-completed, 0),
-        hoursWatched=math.floor(sum(p['secondsWatched'] for p in progress)/360+0.5)/10,
+        hoursWatched=math.floor(sum(p['secondsWatched'] for p in progress)/36+0.5)/100,
         trainingCertificateSerial=certificate['serial'] if certificate else None,
         nextTopicId=next((t['id'] for m in modules for t in m['topics'] if not t['completed']), None))
     return enrollment

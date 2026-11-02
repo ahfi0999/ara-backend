@@ -165,6 +165,8 @@ def management_patch(path: str, body: dict):
         response.raise_for_status()
         with _directory_lock:
             _directory_cache.clear()
+        from .user_directory import clear_identity_cache
+        clear_identity_cache()
         return response.json()
     except (httpx.HTTPError, ValueError):
         raise HTTPException(503, 'Identity management temporarily unavailable') from None
@@ -185,6 +187,8 @@ def management_write(method: str, path: str, body: dict | None = None):
         response.raise_for_status()
         with _directory_lock:
             _directory_cache.clear()
+        from .user_directory import clear_identity_cache
+        clear_identity_cache()
         return response.json() if response.content else None
     except (httpx.HTTPError, ValueError):
         raise HTTPException(503, 'Identity management temporarily unavailable') from None

@@ -3,7 +3,7 @@ import re
 from urllib.parse import urlsplit
 import httpx
 from fastapi import HTTPException
-from ..config import get_settings
+from ..lead_connection_store import get_settings
 
 BASE='https://content.twilio.com/v1'
 SID=re.compile(r'^HX[0-9a-fA-F]{32}$')
