@@ -113,16 +113,34 @@ def add_server_to_server(body: ServerToServer, principal: Admin):
 
 class Deactivate(StrictBody):
     id: str = Field(min_length=1, max_length=200)
-    action: Literal['deactivate']
+    action: Literal['deactivate', 'remove']
 
 
 @router.patch('/accounts')
 def deactivate(body: Deactivate, principal: Admin):
+    """Pause (deactivate) or remove an account. Both erase its stored keys immediately.
+
+    Remove deletes the account when nothing refers to it; otherwise it is hidden (status
+    REMOVED) so past classes and recordings keep working. Adding the same Zoom account
+    again brings it back.
+    """
     with unit_of_work() as session:
-        changed = session.execute(text('UPDATE "ZoomAccount" SET status=\'INACTIVE\',credentials=NULL,"updatedAt"=NOW() WHERE id=:id RETURNING id'), {'id': body.id}).first()
-        if not changed:
+        if body.action == 'deactivate':
+            changed = session.execute(text('''UPDATE "ZoomAccount" SET status='INACTIVE',credentials=NULL,"updatedAt"=NOW()
+                WHERE id=:id AND status<>'REMOVED' RETURNING id'''), {'id': body.id}).first()
+            if not changed:
+                raise HTTPException(404, 'Zoom account not found')
+            return {'message': 'Account paused. Its keys were erased; past classes are kept.'}
+        if not row(session, 'SELECT id FROM "ZoomAccount" WHERE id=:id FOR UPDATE', {'id': body.id}):
             raise HTTPException(404, 'Zoom account not found')
-    return {'message': 'Account deactivated locally. Historical classes are preserved.'}
+        used = row(session, 'SELECT 1 AS used FROM "ZoomSession" WHERE "accountId"=:id LIMIT 1', {'id': body.id})
+        if not used and session.execute(text('''SELECT to_regclass('"ClassRecording"') IS NOT NULL''')).scalar():
+            used = row(session, 'SELECT 1 AS used FROM "ClassRecording" WHERE "zoomAccountId"=:id LIMIT 1', {'id': body.id})
+        if used:
+            session.execute(text('''UPDATE "ZoomAccount" SET status='REMOVED',credentials=NULL,"updatedAt"=NOW() WHERE id=:id'''), {'id': body.id})
+        else:
+            session.execute(text('DELETE FROM "ZoomAccount" WHERE id=:id'), {'id': body.id})
+    return {'message': 'Account removed. Past classes and recordings are kept.'}
 
 
 @router.get('/meeting')
@@ -226,7 +244,22 @@ def overview(principal: Admin):
     with unit_of_work() as session:
         def rows(sql):
             return [dict(item) for item in session.execute(text(sql)).mappings()]
-        accounts = rows('SELECT id,label,"zoomAccountId",status FROM "ZoomAccount" ORDER BY "createdAt" DESC')
+        accounts = rows('''SELECT a.id,a.label,a."zoomAccountId",a.status,
+            CASE WHEN a.scopes='server-to-server' THEN 'keys' ELSE 'sign-in' END AS method,
+            a."authorizedAt",(SELECT count(*) FROM "ZoomSession" s WHERE s."accountId"=a.id)::int AS classes
+            FROM "ZoomAccount" a WHERE a.status<>'REMOVED' ORDER BY a."createdAt" DESC''')
+        stats = {}
+        if accounts and session.execute(text('''SELECT to_regclass('"ClassRecording"') IS NOT NULL''')).scalar():
+            stats = {item['id']: item for item in rows('''SELECT "zoomAccountId" AS id,
+                count(*) FILTER (WHERE status='READY')::int AS ready,
+                count(*) FILTER (WHERE status='WAITING')::int AS waiting,
+                max("recordedAt") AS "lastRecording" FROM "ClassRecording" GROUP BY "zoomAccountId"''')}
+        for item in accounts:
+            found = stats.get(item['id'], {})
+            item.update(recordings=found.get('ready', 0), waiting=found.get('waiting', 0), lastRecording=found.get('lastRecording'))
+            for key in ('authorizedAt', 'lastRecording'):
+                if item[key]:
+                    item[key] = item[key].replace(tzinfo=timezone.utc)
         batches = rows('''SELECT b.id::text AS value,b.name || ' · ' || p.title AS label FROM "TrainingBatch" b JOIN "TrainingProgram" p ON p.id=b."trainingProgramId" WHERE b.status IN ('UPCOMING','RUNNING') AND NOT p.archived''')
         trainers = rows('SELECT t."userId" AS value,u.name AS label FROM "TrainerProfile" t JOIN "User" u ON u.id=t."userId" WHERE t.active')
         sessions = rows('''SELECT s.id,s.title,s."accountId",s."meetingId",s."meetingUuid",s."scheduledStart",b.name AS batch FROM "ZoomSession" s JOIN "TrainingBatch" b ON b.id=s."trainingBatchId" ORDER BY s."scheduledStart" DESC LIMIT 100''')
