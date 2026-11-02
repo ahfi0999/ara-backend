@@ -8,13 +8,14 @@ with current access to that batch. Recordings without a matching session wait fo
 to pick the batch. Zoom accounts can be added and removed freely; Vimeo copies stay.
 """
 import asyncio
+import hmac
 import re
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 from uuid import uuid4
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from .auth import Principal, authenticate, require_permission
 from .config import get_settings
@@ -372,6 +373,24 @@ def admin_recordings(principal: Admin):
 @router.post('/zoom/recordings/sync')
 def admin_sync(principal: Admin, limit: int | None = None):
     return sync_recordings(limit if limit and limit > 0 else None)
+
+
+def _scheduler(request: Request):
+    """Same rule as the other scheduled jobs: Authorization: Bearer <CRON_SECRET>."""
+    secret = get_settings().cron_secret.strip()
+    if not secret:
+        raise HTTPException(503, 'Scheduler is not configured')
+    match = re.fullmatch(r'Bearer\s+(.+)', request.headers.get('authorization', ''), re.I)
+    if not match or not hmac.compare_digest(match[1].strip().encode(), secret.encode()):
+        raise HTTPException(401, 'Unauthorized')
+
+
+@router.api_route('/cron/recordings', methods=['GET', 'POST'], dependencies=[Depends(_scheduler)])
+def scheduled_sync():
+    """For serverless hosting (e.g. Lambda), where the in-process loop cannot run:
+    call this every 10 minutes from the scheduler."""
+    result = sync_recordings()
+    return {k: v for k, v in result.items() if k != 'errors'} | {'errors': len(result['errors'])}
 
 
 class RecordingUpdate(BaseModel):

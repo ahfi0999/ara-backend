@@ -63,6 +63,10 @@ Configure your backend scheduler to call these endpoints with
 | /api/lead-management/cron/campaigns | Every minute |
 | /api/lead-management/cron/gmail | Every 5 minutes |
 | /api/lead-management/cron/dedup | Every 6 hours |
+| /api/lms/cron/recordings | Every 10 minutes (Zoom cloud recordings -> Vimeo -> batches) |
+
+On a long-running server, `RECORDING_SYNC_MINUTES=10` runs the recording sync in-process
+instead; on Lambda leave it at 0 and use the scheduled call above (never both).
 
 Do not enable duplicate schedulers. Frontend legacy cron paths only forward HTTP;
 the frontend no longer configures Vercel cron or stores the scheduler secret.

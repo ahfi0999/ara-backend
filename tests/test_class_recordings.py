@@ -70,3 +70,23 @@ def test_learners_cannot_reach_admin_or_trainer_recordings(path, method):
             assert client.request(method, path).status_code == 403
     finally:
         app.dependency_overrides.clear()
+
+
+def test_scheduled_sync_needs_the_scheduler_secret():
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.config import Settings
+    from app.main import app
+    from app import class_recordings
+    client = TestClient(app)
+    with patch.object(class_recordings, 'sync_recordings') as sync:
+        with patch.object(class_recordings, 'get_settings', return_value=Settings(_env_file=None)):
+            assert client.post('/api/lms/cron/recordings').status_code == 503
+        with patch.object(class_recordings, 'get_settings', return_value=Settings(_env_file=None, cron_secret='fixture')):
+            assert client.post('/api/lms/cron/recordings').status_code == 401
+            assert client.post('/api/lms/cron/recordings', headers={'Authorization': 'Bearer wrong'}).status_code == 401
+            sync.assert_not_called()
+            sync.return_value = {'accounts': 1, 'found': 2, 'started': 1, 'ready': 0, 'failed': 0, 'errors': ['x']}
+            response = client.get('/api/lms/cron/recordings', headers={'Authorization': 'Bearer fixture'})
+            assert response.status_code == 200 and response.json()['started'] == 1 and response.json()['errors'] == 1
+            sync.assert_called_once()
