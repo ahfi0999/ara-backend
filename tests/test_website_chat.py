@@ -8,9 +8,11 @@ from app.lead_management import website_chat,intake
 def test_public_keys_fail_closed_without_database():
     client=TestClient(app)
     with patch.object(website_chat,'get_settings',return_value=Settings(_env_file=None,intake_api_key='fixture')),patch.object(intake,'capture') as capture,patch.object(website_chat,'poll_data') as poll:
-        assert client.post('/api/lead-management/leads/intake',json={'name':'Visitor'}).json()=={'ok':True}
-        assert client.post('/api/lead-management/website-chat/poll').status_code==404
-        assert client.post('/api/lead-management/website-chat/send',headers={'x-intake-key':'wrong'}).status_code==404
+        # A missing or wrong key is refused outright; website chat is closed while the CRM is Leads only.
+        assert client.post('/api/lead-management/leads/intake',json={'name':'Visitor'}).status_code==401
+        assert client.post('/api/lead-management/leads/intake',headers={'x-intake-key':'wrong'},json={'name':'Visitor'}).status_code==401
+        assert client.post('/api/lead-management/website-chat/poll').status_code==403
+        assert client.post('/api/lead-management/website-chat/send',headers={'x-intake-key':'wrong'}).status_code==403
         capture.assert_not_called();poll.assert_not_called()
 
 
@@ -19,8 +21,7 @@ def test_website_validation_and_honeypot():
     with patch.object(website_chat,'get_settings',return_value=Settings(_env_file=None,intake_api_key='fixture')),patch.object(intake,'capture') as capture:
         assert client.post('/api/lead-management/leads/intake',headers=headers,json={'company':'bot'}).json()=={'ok':True}
         assert client.post('/api/lead-management/leads/intake',headers=headers,json={'name':'Visitor'}).status_code==400
-        assert client.post('/api/lead-management/website-chat/send',headers=headers,json={'body':'Hi'}).status_code==401
-        assert client.post('/api/lead-management/website-chat/send',headers={**headers,'x-chat-token':'a'*43},json={'body':[]}).status_code==400
+        assert client.post('/api/lead-management/website-chat/send',headers=headers,json={'body':'Hi'}).status_code==403
         capture.assert_not_called()
 
 

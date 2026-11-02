@@ -8,6 +8,7 @@ from sqlalchemy import select, text
 from .auth import Principal, require_permission
 from .config import get_settings
 from .models import CRM, Enrollment, TrainingProgram, User
+from .trainee_access import six_months
 from .orm import unit_of_work
 from .crm import activity
 from .identity_admin import management_get, management_list, management_write
@@ -73,7 +74,8 @@ def onboard(crm_id:int,body:OnboardBody,principal:Annotated[Principal,Depends(re
         sync_role(db,user_id,{'name':account.get('name') or f'{value.firstName} {value.lastName}', 'email':account.get('email') or email},'trainee')
         trainee_id=db.get(User,user_id).traineeId
         if enrollment is None:
-            enrollment=Enrollment(userId=user_id,trainingProgramId=program.id,trainingBatchId=body.trainingBatchId,enrolledBy=principal.subject)
+            enrollment=Enrollment(userId=user_id,trainingProgramId=program.id,trainingBatchId=body.trainingBatchId,
+                enrolledBy=principal.subject,expiresAt=six_months(datetime.now(timezone.utc).replace(tzinfo=None)))
             db.add(enrollment)
             db.flush()
         if user_id not in (program.users or []): program.users=[*(program.users or []),user_id]

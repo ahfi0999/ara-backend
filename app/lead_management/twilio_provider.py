@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from urllib.parse import quote,urlsplit
 import httpx
 from fastapi import HTTPException
-from ..config import get_settings
+from ..lead_connection_store import get_settings
 from .exotel_provider import e164
 
 

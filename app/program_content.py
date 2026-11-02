@@ -1,7 +1,8 @@
 from typing import Annotated
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from .auth import Principal, authenticate, require_permission
 from .database import lms_connection
+from .trainee_access import access_restricted
 
 router = APIRouter(prefix='/api/lms/training-programs', tags=['Training content'])
 
@@ -25,6 +26,8 @@ def certificate_options(principal: Annotated[Principal, Depends(require_permissi
 def can_read_program(db, principal: Principal, program_id: int):
     if 'admin:dashboards' in principal.permissions:
         return True
+    if access_restricted(db, principal.subject):
+        return False
     if not db.execute('SELECT 1 FROM "TrainingProgram" WHERE id=%s AND NOT archived', (program_id,)).fetchone():
         return False
     if 'read:assigned-training' in principal.permissions:
@@ -54,6 +57,8 @@ def read_content(db, program_id: int, subject: str | None = None):
     if not program:
         return None
     modules = db.execute('SELECT id,title,"updatedAt" FROM "Module" WHERE "trainingProgramId"=%s', (program_id,)).fetchall()
+    order = {module_id: index for index, module_id in enumerate(program['modulesOrder'] or [])}
+    modules.sort(key=lambda module: (order.get(module['id'], len(order)), module['id']))
     topics = db.execute('''SELECT t.id,t.title,t."videoLink",t."modulesId" FROM "Topic" t
         JOIN "Module" m ON m.id=t."modulesId" WHERE m."trainingProgramId"=%s''', (program_id,)).fetchall()
     files = db.execute('''SELECT a.id,a.title,a.description,a.file,a."topicId",a."resourceFilesTrainingProgramId",a."projectFilesTrainingProgramId"
@@ -67,7 +72,7 @@ def read_content(db, program_id: int, subject: str | None = None):
     for module in modules:
         module['topics'] = [dict(id=t['id'], title=t['title'], videoLink=t['videoLink'],
             attachments=[file_shape(f) for f in files if f['topicId'] == t['id']])
-            for t in topics if t['modulesId'] == module['id']]
+            for t in sorted(topics, key=lambda topic: topic['id']) if t['modulesId'] == module['id']]
         if subject is None:
             module['_count'] = {'topics': len(module['topics'])}
         else:
@@ -81,16 +86,24 @@ def read_content(db, program_id: int, subject: str | None = None):
             WHERE t."trainingProgramId"=%s AND t."user"=%s''', (program_id, subject)).fetchall()
         program['trainingTasks'] = [dict(id=t['id'], attachment=dict(id=t['attachmentId'],
             title=t['title'], description=t['description'], file=t['file'])) for t in tasks]
+        last = db.execute('''SELECT r."topicId" FROM "TopicProgress" r JOIN "Topic" t ON t.id=r."topicId"
+            JOIN "Module" m ON m.id=t."modulesId" WHERE r."userId"=%s AND m."trainingProgramId"=%s
+            ORDER BY r."updatedAt" DESC LIMIT 1''', (subject, program_id)).fetchone()
+        program['resumeTopicId'] = last['topicId'] if last else None
+
     return program
 
 
-@router.get('/{program_id}/admin-content', dependencies=[
-    Depends(require_permission('read:training-programs')),
-    Depends(require_permission('update:training-programs')),
-    Depends(require_permission('create:training-programs')),
-])
-def admin_content(program_id: int):
+@router.get('/{program_id}/admin-content')
+def admin_content(program_id: int, principal: Annotated[Principal, Depends(authenticate)]):
+    # The editing view: admins with full course rights, or a trainer assigned to this course.
+    from .trainer_scope import course_editor
     with lms_connection() as db:
+        if not all(p in principal.permissions for p in
+                   ('read:training-programs', 'update:training-programs', 'create:training-programs'))                 and 'admin:dashboards' not in principal.permissions:
+            if 'read:assigned-training' not in principal.permissions:
+                raise HTTPException(403, 'Insufficient permissions')
+            course_editor(db, principal, program_id)
         return read_content(db, program_id)
 
 

@@ -10,7 +10,7 @@ router = APIRouter(prefix='/api/lms', tags=['Reports'],
 def reports():
     with lms_connection() as db:
         analytics = db.execute('''SELECT
-            (SELECT round(COALESCE(sum("secondsWatched"),0)::numeric/3600,1)::float
+            (SELECT round(COALESCE(sum("secondsWatched"),0)::numeric/3600,2)::float
               FROM "TopicProgress") AS "totalWatchHours",
             (SELECT count(*) FROM "TrainingCertificate" WHERE "revokedAt" IS NULL) AS "trainingCertificatesIssued",
             (SELECT count(DISTINCT "userId") FROM "AppEvent" WHERE "createdAt">=now()-interval '30 days') AS "activeLast30",

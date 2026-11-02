@@ -9,7 +9,7 @@ from urllib.parse import urlsplit,urlunsplit
 from uuid import UUID
 from fastapi import APIRouter,HTTPException,Query
 from sqlalchemy import text
-from ..config import get_settings
+from ..lead_connection_store import get_settings
 from .database import tenant_session
 from .identity import LeadAdmin
 

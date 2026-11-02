@@ -8,7 +8,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 from sqlalchemy import text
-from ..config import get_settings
+from ..lead_connection_store import get_settings
 from .database import engine,tenant_session,default_tenant
 from .gmail_send import target_for_email
 from . import gmail_provider,gmail_parse
@@ -76,6 +76,12 @@ def ingest(tenant,account,token,message_id,cfg):
             dict(params,conv=conv,direction=parsed['direction'],sender=parsed['from_addr'],recipient=parsed['to'][0] if parsed['to'] else account['email'],body=parsed['body'],html=parsed['html'],subject=parsed['subject'],tos=parsed['to'],cc=parsed['cc'],
                  thread=parsed['thread'],rfc=parsed['rfc'],parent=parsed['parent'],status='received' if parsed['direction']=='inbound' else 'sent',sent=parsed['sent'],raw=json.dumps(dict(labelIds=parsed['labels'],origin='native_gmail_sync'))))
         if not msg:return False
+        # A private connected mailbox must never create a shared lead record.
+        if parsed['direction']=='inbound' and account.get('is_shared'):
+            from ..lead_capture import ensure_lead
+            captured=ensure_lead(session,tenant,target['party_id'],'Email')
+            target['work_item_id']=captured['id']
+            session.execute(text('UPDATE tw_conversation SET is_unlinked=false WHERE tenant_id=:tenant AND id=:conv'),dict(params,conv=conv))
         for ordinal,attachment in enumerate(parsed['attachments']):
             asset=session.scalar(text('''INSERT INTO media_asset(tenant_id,filename,content_type,size_bytes,blob_url,is_library,source,provider_hosted)
                 VALUES (:tenant,:filename,:content_type,:size_bytes,:url,false,'gmail_attachment',true) RETURNING id'''),

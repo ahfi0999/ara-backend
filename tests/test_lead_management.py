@@ -30,7 +30,8 @@ def test_input_validation_cannot_accept_tenant_or_identity_override():
     app.dependency_overrides[resolve_identity]=lambda:LeadIdentity(user_id='00000000-0000-0000-0000-000000000001',tenant_id='00000000-0000-0000-0000-000000000002',email='fixture@example.test',name='Fixture',role='admin',active=True)
     try:
         with TestClient(app) as client:
-            assert client.post('/api/lead-management/advisors',json={'name':'Fixture','email':'fixture@example.test','tenant_id':'other'}).status_code==422
-            assert client.post('/api/lead-management/cohorts',json={'name':'Fixture','courseId':'00000000-0000-0000-0000-000000000003','startTime':'25:00'}).status_code==422
-            assert client.post('/api/lead-management/programs',json={'name':'Fixture','stackId':'00000000-0000-0000-0000-000000000003','price':'NaN'}).status_code==422
+            # These CRM modules are closed (Leads only), so no override can reach them.
+            assert client.post('/api/lead-management/advisors',json={'name':'Fixture','email':'fixture@example.test','tenant_id':'other'}).status_code==403
+            assert client.post('/api/lead-management/cohorts',json={'name':'Fixture','courseId':'00000000-0000-0000-0000-000000000003','startTime':'25:00'}).status_code==403
+            assert client.post('/api/lead-management/programs',json={'name':'Fixture','stackId':'00000000-0000-0000-0000-000000000003','price':'NaN'}).status_code==403
     finally:app.dependency_overrides.clear()

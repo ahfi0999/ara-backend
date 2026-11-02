@@ -1,5 +1,5 @@
-import asyncio
-from contextlib import asynccontextmanager,suppress
+from contextlib import asynccontextmanager
+import re
 from typing import Annotated
 from fastapi import FastAPI, Depends, Request
 from fastapi.responses import JSONResponse
@@ -7,10 +7,12 @@ from fastapi.exceptions import RequestValidationError
 from psycopg import OperationalError
 from .auth import Principal, authenticate
 from .database import close_pools
+from .admin_search import router as admin_search_router
 from .programs import router as programs_router
 from .dashboard import router as dashboard_router
 from .trainees import router as trainees_router
 from .portals import router as portals_router
+from .learning_playback import router as learning_playback_router
 from .program_actions import router as program_actions_router
 from .reports import router as reports_router
 from .program_content import router as program_content_router
@@ -84,7 +86,6 @@ from .lead_management.website_chat import router as lead_website_chat_router
 from .lead_management.intake import router as lead_intake_router
 from .lead_management.gmail_send import router as lead_gmail_send_router
 from .lead_management.exotel_webhook import router as lead_exotel_webhook_router
-from .lead_management.exotel_webhook import recording_worker
 from .lead_management.jobs import router as lead_jobs_router
 from .lead_management.agent_reads import router as lead_agent_reads_router
 from .lead_management.agent_actions import router as lead_agent_actions_router
@@ -96,21 +97,50 @@ from sqlalchemy.exc import OperationalError as SAOperationalError, TimeoutError 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    recording_task=asyncio.create_task(recording_worker())
+    # Optional: check Zoom for new class recordings every RECORDING_SYNC_MINUTES.
+    import asyncio
+    from .class_recordings import background_sync
+    task = asyncio.create_task(background_sync())
     try:
         yield
     finally:
-        recording_task.cancel()
-        with suppress(asyncio.CancelledError):await recording_task
+        task.cancel()
         close_pools()
         close_lead_engine()
 
 
+from .trainee_management import router as trainee_management_router
+from .batch_workflow import router as batch_workflow_router
+from .admin_activity import router as admin_activity_router
+from .assignment_warnings import router as assignment_warnings_router
+from .dashboard_alerts import router as dashboard_alerts_router
+
 app = FastAPI(title='Fiona Beta API', version='0.1.0', lifespan=lifespan)
+from .simple_leads import router as simple_leads_router
+app.include_router(simple_leads_router)
+from .lead_connection_setup import router as lead_connection_setup_router
+from .lead_management.lead_source_webhooks import router as lead_source_webhooks_router
+app.include_router(lead_connection_setup_router)
+app.include_router(lead_source_webhooks_router)
+app.include_router(trainee_management_router)
+app.include_router(batch_workflow_router)
+from .trainer_workspace import router as trainer_workspace_router
+app.include_router(trainer_workspace_router)
+from .class_recordings import router as class_recordings_router
+app.include_router(class_recordings_router)
+from .vimeo_settings import router as vimeo_settings_router
+app.include_router(vimeo_settings_router)
+from .batch_classes import router as batch_classes_router
+app.include_router(batch_classes_router)
+app.include_router(admin_activity_router)
+app.include_router(assignment_warnings_router)
+app.include_router(dashboard_alerts_router)
+app.include_router(admin_search_router)
 app.include_router(programs_router)
 app.include_router(dashboard_router)
 app.include_router(trainees_router)
 app.include_router(portals_router)
+app.include_router(learning_playback_router)
 app.include_router(program_actions_router)
 app.include_router(reports_router)
 app.include_router(program_content_router)
@@ -202,6 +232,25 @@ async def invalid_request(request: Request, exc: RequestValidationError):
 
 @app.middleware('http')
 async def private_responses(request: Request, call_next):
+    path = request.url.path.rstrip('/')
+    lead_workspace_route = (
+        (request.method == 'GET' and path == '/api/lead-management/leads')
+        or (request.method in ('GET', 'POST') and path == '/api/lead-management/tasks')
+        or (request.method == 'PATCH' and re.fullmatch(r'/api/lead-management/tasks/[0-9a-fA-F-]{36}', path))
+    )
+    # Keep Lead Management limited to Leads and its integrations.
+    # The separate LMS fees/dues CRM retains its own admin authorization.
+    if ((path == '/api/lead-management' or path.startswith('/api/lead-management/'))
+            and not lead_workspace_route
+            and path not in ('/api/lead-management/identity', '/api/lead-management/lms-attendance',
+                             '/api/lead-management/dashboard-alerts',
+                             '/api/lead-management/leads/intake', '/api/lead-management/webhooks/twilio',
+                             '/api/lead-management/webhooks/interakt', '/api/lead-management/webhooks/meta',
+                             '/api/lead-management/cron/gmail', '/api/lead-management/integrations/interakt',
+                             '/api/lead-management/auth/google/authorize-url', '/api/lead-management/auth/google/callback',
+                             '/api/lead-management/auth/google/status', '/api/lead-management/auth/google/disconnect')):
+        return JSONResponse(status_code=403, content={'detail': 'This CRM module is not available. Use Leads.'},
+                            headers={'Cache-Control': 'no-store'})
     response = await call_next(request)
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'

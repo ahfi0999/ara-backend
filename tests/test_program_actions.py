@@ -44,12 +44,15 @@ def test_out_of_range_cannot_write(setup):
     assert 'FOR UPDATE' in calls[0][0]
 
 
-def test_module_swap_locks_and_preserves_other_modules(setup):
+@pytest.mark.parametrize('source,destination,expected', [
+    (0, 2, [20, 30, 10]), (2, 0, [30, 10, 20]), (1, 1, [10, 20, 30]),
+])
+def test_module_move_locks_and_preserves_relative_order(setup, source, destination, expected):
     client, calls = setup
     assert client.post('/api/lms/training-programs/module-order', json={
-        'trainingProgramId': 5, 'source': 0, 'destination': 2}).status_code == 200
+        'trainingProgramId': 5, 'source': source, 'destination': destination}).status_code == 200
     assert 'FOR UPDATE' in calls[0][0]
-    assert calls[1][1] == ([30, 20, 10], 5)
+    assert calls[1][1] == (expected, 5)
 
 
 def test_trainee_cannot_modify_programs(setup):

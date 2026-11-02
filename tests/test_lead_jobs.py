@@ -6,13 +6,12 @@ from app.lead_management import jobs
 from app.lead_management.campaign_worker import bindings
 
 
-def test_scheduler_rejects_unconfigured_and_invalid_credentials_before_database():
+def test_closed_scheduler_jobs_are_refused_before_database():
+    # Only the Gmail sync job stays open while the CRM is limited to Leads.
     client=TestClient(app)
-    with patch.object(jobs,'default_tenant') as tenant,patch.object(jobs,'get_settings',return_value=Settings(_env_file=None)):
-        assert client.get('/api/lead-management/cron/dedup').status_code==503
-        tenant.assert_not_called()
     with patch.object(jobs,'default_tenant') as tenant,patch.object(jobs,'get_settings',return_value=Settings(_env_file=None,cron_secret='fixture')):
-        assert client.post('/api/lead-management/cron/dedup',headers={'Authorization':'Bearer wrong'}).status_code==401
+        assert client.get('/api/lead-management/cron/dedup').status_code==403
+        assert client.post('/api/lead-management/cron/dedup',headers={'Authorization':'Bearer fixture'}).status_code==403
         tenant.assert_not_called()
 
 

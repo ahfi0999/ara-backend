@@ -30,6 +30,7 @@ def s3_client():
             aws_secret_access_key=settings.aws_secret_access_key,
             aws_session_token=settings.aws_session_token or None)
     return boto3.client('s3', region_name=settings.aws_region,
+        endpoint_url=f'https://s3.{settings.aws_region}.amazonaws.com',
         config=Config(signature_version='s3v4', connect_timeout=5, read_timeout=15, retries={'max_attempts': 2}), **credentials)
 
 

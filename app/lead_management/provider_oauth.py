@@ -13,13 +13,13 @@ import jwt
 from fastapi import APIRouter,HTTPException,Query
 from pydantic import BaseModel,ConfigDict,Field
 from sqlalchemy import text
-from ..config import get_settings
+from ..lead_connection_store import get_settings
 from .database import tenant_session
 from .identity import LeadAdmin
 
 router=APIRouter(prefix='/api/lead-management/auth',tags=['Lead Management account connections'])
 Provider=Literal['slack','google']
-GOOGLE_SCOPES='https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send openid email'
+GOOGLE_SCOPES='https://www.googleapis.com/auth/gmail.readonly openid email'
 
 
 def config(provider):

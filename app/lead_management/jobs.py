@@ -4,7 +4,7 @@ import re
 from time import monotonic
 from fastapi import APIRouter,BackgroundTasks,Depends,HTTPException,Request
 from sqlalchemy import text
-from ..config import get_settings
+from ..lead_connection_store import get_settings
 from .database import default_tenant,tenant_session
 from .parties import scan
 from .campaign_worker import dispatch
