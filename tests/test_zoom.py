@@ -65,3 +65,67 @@ def test_meeting_response_never_exposes_host_start_url_or_password():
             assert client.post('/api/lms/zoom/connect').status_code == 403
     finally:
         app.dependency_overrides.clear()
+
+
+class _Result:
+    def __init__(self, value):
+        self.value = value
+
+    def first(self):
+        return self.value
+
+    def scalar(self):
+        return self.value
+
+    def mappings(self):
+        return self
+
+
+def _fake_session(used_by_class):
+    calls = []
+
+    class Session:
+        def execute(self, statement, params=None):
+            sql = str(statement)
+            calls.append(sql)
+            if 'FOR UPDATE' in sql:
+                return _Result({'id': 'a1'})
+            if 'FROM "ZoomSession"' in sql:
+                return _Result({'used': 1} if used_by_class else None)
+            if 'to_regclass' in sql:
+                return _Result(True)
+            if 'FROM "ClassRecording"' in sql:
+                return _Result(None)
+            return _Result(('a1',))
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def uow():
+        yield Session()
+    return uow, calls
+
+
+@pytest.mark.parametrize('used, expected', [(False, 'DELETE FROM "ZoomAccount"'), (True, "status='REMOVED'")])
+def test_remove_account_deletes_unused_and_hides_used(used, expected):
+    uow, calls = _fake_session(used)
+    app.dependency_overrides[authenticate] = lambda: Principal(subject='admin', permissions=frozenset(['admin:dashboards']))
+    try:
+        with patch.object(zoom_api, 'unit_of_work', uow), TestClient(app) as client:
+            response = client.patch('/api/lms/zoom/accounts', json={'id': 'a1', 'action': 'remove'})
+        assert response.status_code == 200
+        assert any(expected in sql for sql in calls)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_pause_account_erases_keys():
+    uow, calls = _fake_session(False)
+    app.dependency_overrides[authenticate] = lambda: Principal(subject='admin', permissions=frozenset(['admin:dashboards']))
+    try:
+        with patch.object(zoom_api, 'unit_of_work', uow), TestClient(app) as client:
+            assert client.patch('/api/lms/zoom/accounts', json={'id': 'a1', 'action': 'deactivate'}).status_code == 200
+            assert client.patch('/api/lms/zoom/accounts', json={'id': 'a1', 'action': 'wipe'}).status_code == 422
+        assert any("status='INACTIVE',credentials=NULL" in sql for sql in calls)
+    finally:
+        app.dependency_overrides.clear()
