@@ -8,6 +8,7 @@ from .database import lms_connection
 from .identity_admin import management_get
 from .trainee_management import lock_course, check_batch, trainee_identity, mirror, audit
 from .trainee_access import six_months
+from .trainer_scope import log_change
 
 Admin = Annotated[Principal, Depends(require_permission('admin:dashboards'))]
 Email = Annotated[str, StringConstraints(strip_whitespace=True, max_length=254, pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')]
@@ -188,7 +189,13 @@ class AttendanceInput(BaseModel):
 
 @router.put('/{batch_id}/attendance')
 def mark_attendance(batch_id: int, body: AttendanceInput, principal: Admin):
+    return save_attendance(batch_id, body, principal)
+
+
+def save_attendance(batch_id: int, body: AttendanceInput, principal: Principal, check=None):
+    """Shared by admins and assigned trainers; `check(db)` may refuse before anything is written."""
     with lms_connection() as db:
+        role = check(db) if check else 'admin'
         if not db.execute('SELECT to_regclass(\'"BatchAttendance"\') AS name').fetchone()['name']:
             raise HTTPException(409, 'Attendance storage has not been enabled for this environment')
         batch = batch_row(db, batch_id)
@@ -196,7 +203,10 @@ def mark_attendance(batch_id: int, body: AttendanceInput, principal: Admin):
         session = db.execute('SELECT id,"scheduledStart" FROM "ZoomSession" WHERE id=%s AND "trainingBatchId"=%s FOR SHARE', (body.sessionId,batch_id)).fetchone()
         if not session:
             raise HTTPException(404, 'Session does not belong to this batch')
-        if session['scheduledStart'] > datetime.now(timezone.utc):
+        start = session['scheduledStart']
+        # ZoomSession stores UTC without a zone; compare like with like.
+        now = datetime.now(timezone.utc) if start.tzinfo else datetime.now(timezone.utc).replace(tzinfo=None)
+        if start > now:
             raise HTTPException(409, 'Attendance can be recorded after the session starts')
         for mark in body.marks:
             users = db.execute('''SELECT u.id FROM "Enrollment" e JOIN "User" u ON u.id=e."userId"
@@ -206,4 +216,6 @@ def mark_attendance(batch_id: int, body: AttendanceInput, principal: Admin):
             db.execute('''INSERT INTO "BatchAttendance" ("sessionId","userId",status,"markedBy") VALUES (%s,%s,%s,%s)
                 ON CONFLICT ("sessionId","userId") DO UPDATE SET status=EXCLUDED.status,"markedBy"=EXCLUDED."markedBy","updatedAt"=now()''',
                 (body.sessionId,users[0]['id'],mark.status,principal.subject))
+        log_change(db, principal, role, 'Attendance marked',
+            dict(batchId=batch_id, sessionId=body.sessionId, marks=len(body.marks)))
     return {'message': 'Attendance saved'}

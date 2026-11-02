@@ -1,5 +1,5 @@
 from typing import Annotated
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from .auth import Principal, authenticate, require_permission
 from .database import lms_connection
 from .trainee_access import access_restricted
@@ -94,13 +94,16 @@ def read_content(db, program_id: int, subject: str | None = None):
     return program
 
 
-@router.get('/{program_id}/admin-content', dependencies=[
-    Depends(require_permission('read:training-programs')),
-    Depends(require_permission('update:training-programs')),
-    Depends(require_permission('create:training-programs')),
-])
-def admin_content(program_id: int):
+@router.get('/{program_id}/admin-content')
+def admin_content(program_id: int, principal: Annotated[Principal, Depends(authenticate)]):
+    # The editing view: admins with full course rights, or a trainer assigned to this course.
+    from .trainer_scope import course_editor
     with lms_connection() as db:
+        if not all(p in principal.permissions for p in
+                   ('read:training-programs', 'update:training-programs', 'create:training-programs'))                 and 'admin:dashboards' not in principal.permissions:
+            if 'read:assigned-training' not in principal.permissions:
+                raise HTTPException(403, 'Insufficient permissions')
+            course_editor(db, principal, program_id)
         return read_content(db, program_id)
 
 

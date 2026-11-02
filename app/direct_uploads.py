@@ -39,6 +39,14 @@ def secret():
 
 def check_permission(principal, purpose):
     permission = RULES[purpose][0]
+    if purpose == 'attachment' and permission not in principal.permissions             and 'admin:dashboards' not in principal.permissions:
+        # Trainers may upload course files too. The file is only linked to a course when
+        # POST /attachments passes the per-course check in trainer_scope.course_editor.
+        from .database import lms_connection
+        from .trainer_scope import any_assignment
+        with lms_connection() as db:
+            if any_assignment(db, principal):
+                return
     if permission:
         require_permission(permission)(principal)
 

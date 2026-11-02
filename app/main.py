@@ -97,9 +97,14 @@ from sqlalchemy.exc import OperationalError as SAOperationalError, TimeoutError 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Optional: check Zoom for new class recordings every RECORDING_SYNC_MINUTES.
+    import asyncio
+    from .class_recordings import background_sync
+    task = asyncio.create_task(background_sync())
     try:
         yield
     finally:
+        task.cancel()
         close_pools()
         close_lead_engine()
 
@@ -119,6 +124,14 @@ app.include_router(lead_connection_setup_router)
 app.include_router(lead_source_webhooks_router)
 app.include_router(trainee_management_router)
 app.include_router(batch_workflow_router)
+from .trainer_workspace import router as trainer_workspace_router
+app.include_router(trainer_workspace_router)
+from .class_recordings import router as class_recordings_router
+app.include_router(class_recordings_router)
+from .vimeo_settings import router as vimeo_settings_router
+app.include_router(vimeo_settings_router)
+from .batch_classes import router as batch_classes_router
+app.include_router(batch_classes_router)
 app.include_router(admin_activity_router)
 app.include_router(assignment_warnings_router)
 app.include_router(dashboard_alerts_router)

@@ -1,7 +1,9 @@
+from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, ConfigDict
-from .auth import require_permission
+from .auth import Principal, authenticate, require_permission
 from .database import lms_connection
+from .trainer_scope import Editor, course_editor, log_change
 
 router = APIRouter(prefix='/api/lms/training-programs', tags=['Training programs'])
 
@@ -19,19 +21,21 @@ class ModuleOrder(BaseModel):
     trainingProgramId: int = Field(gt=0)
 
 
-@router.post('/module-order', dependencies=[Depends(require_permission('update:training-programs'))])
-def reorder_modules(body: ModuleOrder):
+@router.post('/module-order')
+def reorder_modules(body: ModuleOrder, principal: Editor):
     with lms_connection() as db:
         row = db.execute('SELECT "modulesOrder" FROM "TrainingProgram" WHERE id=%s FOR UPDATE',
             (body.trainingProgramId,)).fetchone()
         if not row:
             raise HTTPException(404, 'Training program not found')
+        role = course_editor(db, principal, body.trainingProgramId)
         order = list(row['modulesOrder'] or [])
         if max(body.source, body.destination) >= len(order):
             raise HTTPException(400, 'Invalid source or destination')
         order.insert(body.destination, order.pop(body.source))
         db.execute('UPDATE "TrainingProgram" SET "modulesOrder"=%s,"updatedAt"=now() WHERE id=%s',
             (order, body.trainingProgramId))
+        log_change(db, principal, role, 'Course modules reordered', dict(courseId=body.trainingProgramId))
     return {'message': 'Training Program updated'}
 
 
