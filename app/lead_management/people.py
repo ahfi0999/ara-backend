@@ -24,7 +24,7 @@ def users(user: LeadAdmin):
         return {'users': [dict(row) for row in rows]}
 
 
-ADVISOR_COLUMNS = '''u.id,u.party_id AS "partyId",u.email,u.name,u.phone,u.role,u.active,u.auth0_sub AS "auth0Sub",u.created_at AS "createdAt",
+ADVISOR_COLUMNS = '''u.id,u.party_id AS "partyId",u.email,u.name,u.phone,u.role,u.active,u.auth0_sub AS "signInId",u.created_at AS "createdAt",
     (SELECT COUNT(*)::int FROM lead l WHERE l.tenant_id=u.tenant_id AND l.advisor_id=u.party_id) AS "leadCount"'''
 
 
@@ -54,7 +54,7 @@ def create_advisor(body: AdvisorCreate, user: LeadAdmin):
                 raise HTTPException(409, 'An advisor with that email already exists')
             party = provision_party(session, user.tenant_id, body.email, body.name)
             row = session.execute(text('''INSERT INTO app_user (tenant_id,party_id,email,name,phone,role,active) VALUES (:tenant,:party,:email,:name,:phone,:role,true)
-                RETURNING id,party_id AS "partyId",email,name,phone,role,active,auth0_sub AS "auth0Sub",created_at AS "createdAt",0 AS "leadCount"'''),
+                RETURNING id,party_id AS "partyId",email,name,phone,role,active,auth0_sub AS "signInId",created_at AS "createdAt",0 AS "leadCount"'''),
                 {**params, 'party': party}).mappings().one()
             return {'advisor': dict(row)}
     except IntegrityError:

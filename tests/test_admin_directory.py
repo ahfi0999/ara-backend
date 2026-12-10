@@ -2,7 +2,7 @@ from contextlib import contextmanager
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from app import admin_search, user_admin, user_directory
+from app import admin_search, identity_admin, user_admin, user_directory
 from app.auth import authenticate, Principal
 
 
@@ -38,17 +38,15 @@ def test_filters_before_pagination(monkeypatch):
     assert user_directory.filter_users(rows(), '%') == []
 
 
-def test_identity_pagination_and_limit(monkeypatch):
+def test_identity_pagination(monkeypatch):
     calls = []
     def get(path, params):
         calls.append(params['page'])
-        return {'total': 101, 'users': [{'user_id': str(i)} for i in range(100 if params['page'] == 0 else 1)]}
-    monkeypatch.setattr(user_directory, 'management_get', get)
-    assert len(user_directory.identity_users()) == 101
-    assert calls == [0, 1]
-    monkeypatch.setattr(user_directory, 'management_get', lambda *args: {'total': 1001, 'users': []})
-    with pytest.raises(HTTPException, match='Directory exceeds'):
-        user_directory.identity_users()
+        return [{'user_id': str(i)} for i in range(100 if params['page'] < 11 else 1)]
+    monkeypatch.setattr(identity_admin, 'management_get', get)
+    # More than the old 1,000-account search cap: every account is listed.
+    assert len(user_directory.identity_users()) == 1101
+    assert calls == list(range(12))
 
 
 def test_identity_snapshot_reused_and_invalidated(monkeypatch):
@@ -68,19 +66,11 @@ def test_identity_snapshot_reused_and_invalidated(monkeypatch):
 
 
 def test_identity_writes_invalidate_but_reads_do_not(monkeypatch):
-    from app import identity_admin
-    from types import SimpleNamespace
-    import httpx
     calls = []
-    response = httpx.Response(200, json={'user_id': 'test', 'identities': [
-        {'connection': 'Test-Users'}]}, request=httpx.Request('GET', 'https://example.test'))
-    monkeypatch.setattr(identity_admin, 'get_settings', lambda: SimpleNamespace(
-        auth0_issuer='https://example.test', auth0_db_connection_name='Test-Users'))
-    monkeypatch.setattr(identity_admin, 'management_token', lambda: 'test-only')
+    monkeypatch.setattr(identity_admin.identity_local, 'get', lambda path, params=None: {'user_id': 'test'})
+    monkeypatch.setattr(identity_admin.identity_local, 'patch', lambda path, body: {'user_id': 'test'})
+    monkeypatch.setattr(identity_admin.identity_local, 'write', lambda method, path, body=None: None)
     monkeypatch.setattr(user_directory, 'clear_identity_cache', lambda: calls.append('invalidate'))
-    monkeypatch.setattr(identity_admin._http, 'get', lambda *a, **kw: response)
-    monkeypatch.setattr(identity_admin.httpx, 'patch', lambda *a, **kw: response)
-    monkeypatch.setattr(identity_admin.httpx, 'request', lambda *a, **kw: response)
     identity_admin.management_get('users', {})
     assert calls == []
     identity_admin.management_patch('users/test', {})

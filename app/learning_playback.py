@@ -103,7 +103,10 @@ def save_playback(topic_id: int, body: Heartbeat, principal: Learner):
             (principal.subject, topic_id)).fetchone()
         duration = previous['videoDurationSec'] or body.duration
         if abs(duration - body.duration) > max(2, duration * 0.01):
-            raise HTTPException(409, 'Video duration changed. Please contact your trainer.')
+            # The trainer replaced the lesson video. Old watched ranges describe a different video,
+            # so track the new one from scratch; a lesson already completed stays completed.
+            duration = body.duration
+            previous = dict(previous, watchedRanges=[], watchRemainder=0)
         elapsed = max(0, float(session['elapsed']))
         credited = min(body.watchedSeconds, elapsed, 60)
         # Reject implausible coverage rather than counting a seek as watched content.

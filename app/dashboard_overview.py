@@ -8,7 +8,7 @@ def overview():
     # Identity roles, rather than the mixed-role local User mirror, define trainees.
     ids = sorted({u['user_id'] for u in trainee_users()})
     blocked = {u['user_id'] for u in management_list('users', {
-        'q': 'blocked:true', 'search_engine': 'v3', 'fields': 'user_id',
+        'q': 'blocked:true', 'fields': 'user_id',
         'include_fields': 'true',
     })}
     eligible = [user_id for user_id in ids if user_id not in blocked]

@@ -18,7 +18,7 @@ GROUPS=json.loads(Path(__file__).with_name('permission_catalog.json').read_text(
 
 @router.get('/groups')
 def groups(user:LeadAdmin):
-    # Auth0 owns role management; this preserves the existing read-only catalog.
+    # Roles are managed in the LMS admin; this preserves the existing read-only catalog.
     return GROUPS
 
 

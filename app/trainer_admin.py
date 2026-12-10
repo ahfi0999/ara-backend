@@ -144,6 +144,6 @@ def save_trainer(body: TrainerProfileInput, principal: Annotated[Principal, Depe
         if body.address is not None:
             contact['address'] = body.address.strip()
         if contact:
-            # Auth0 merges these metadata keys; do not replace unrelated metadata.
+            # Metadata keys merge; unrelated metadata is kept.
             management_patch(path, {'user_metadata': contact})
     return {'message': 'Trainer profile and assignments saved'}
