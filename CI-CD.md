@@ -13,7 +13,7 @@ Checks run on pushes and pull requests to all three branches. The promotion chec
 
 ## Deployment
 
-Backend: Render Dev and QA services follow their matching branches. Configure Auto-Deploy as "After CI Checks Pass". Render handles deployment after successful GitHub checks; a push does not promote code to the next environment.
+Backend Dev and QA: Backend CI deploys `fiona-backend-dev` (from `dev`) and `fiona-backend-qa` (from `qa`) in AWS Mumbai after both required jobs succeed, the same way as Main below. Each branch has its own OIDC role (`fiona-github-dev-deploy`, `fiona-github-qa-deploy`) that can update only its own function's code. The roles match this repository by its fixed GitHub ID, so renaming the repository does not break them. A push does not promote code to the next environment. The older Render Dev and QA services still follow their branches until they are switched off.
 
 Frontend: native Vercel GitHub integration deploys `dev`, `qa`, and `main` to the Fiona Dev, QA, and Prod projects respectively. Each project uses its own saved environment variables. The older token-based Actions deployment stays disabled (`VERCEL_CD_ENABLED` is not true); native integration needs no Vercel token in GitHub. Vercel builds independently of Actions; branch protections gate QA/Main merges.
 

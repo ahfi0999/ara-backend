@@ -94,3 +94,34 @@ jobs:
           role-session-name: github-${{ github.run_id }}
       - name: Deploy and verify; restore previous code on failure
         run: python scripts/deploy_lambda.py
+  deploy-nonprod:
+    name: Deploy ${{ github.ref_name }} Lambda
+    needs: [promotion, test]
+    if: (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/qa') && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      LAMBDA_FUNCTION: fiona-backend-${{ github.ref_name }}
+      LAMBDA_URL: ${{ github.ref_name == 'qa' && 'https://k22uaq4i4iikhvsh3moijti5ym0lsjrm.lambda-url.ap-south-1.on.aws' || 'https://rb3p4gnjsd7rmwjrwau55w37ue0hzeod.lambda-url.ap-south-1.on.aws' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Package tested source
+        run: python scripts/package_lambda.py
+      - name: Assume ${{ github.ref_name }} deployment role
+        uses: aws-actions/configure-aws-credentials@0abf1f82f0412ad4b6e7afed9156d7b8ce79f830
+        with:
+          role-to-assume: arn:aws:iam::392527209678:role/fiona-github-${{ github.ref_name }}-deploy
+          aws-region: ap-south-1
+          allowed-account-ids: '392527209678'
+          role-session-name: github-${{ github.run_id }}
+      - name: Deploy and verify; restore previous code on failure
+        run: python scripts/deploy_lambda.py
