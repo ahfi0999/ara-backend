@@ -1,5 +1,4 @@
 import csv
-import html
 import io
 import re
 import secrets
@@ -8,7 +7,6 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from .auth import require_permission
-from .config import get_settings
 from .identity_admin import management_write
 from .mail_transport import send_system_html
 from .models import User
@@ -51,12 +49,9 @@ def parse_csv(data: bytes):
         raise HTTPException(422, 'Provide a UTF-8 CSV with name and email columns, 1-200 valid rows, and no duplicate emails') from None
 
 
-def invitation(name, ticket):
-    url = html.escape(ticket, quote=True)
-    return ('<div style="font-family:Arial,sans-serif;color:#101c30"><h2>Welcome to Fiona Solutions</h2>'
-        f'<p>Hello {html.escape(name)},</p><p>You have been invited to our Learning Management System.</p>'
-        f'<p><a style="background:#007cb5;color:white;padding:12px 20px;border-radius:8px" href="{url}">Set your password</a></p>'
-        '<p>For help, contact support@fionasolutions.com.</p></div>')
+def invitation(name, ticket, email=''):
+    from .account_emails import render
+    return render('account_setup', {'name': name, 'email': email}, ticket)[1]
 
 
 @router.post('/import', dependencies=[Depends(require_permission('create:users'))])
@@ -69,8 +64,7 @@ def import_users(csv: Annotated[UploadFile, File()]):
     created, failed = [], []
     for row in records:
         try:
-            user = management_write('POST', 'users', {**row, 'password': secrets.token_urlsafe(32) + 'Aa1!',
-                'connection': get_settings().auth0_db_connection_name, 'email_verified': True})
+            user = management_write('POST', 'users', {**row, 'password': secrets.token_urlsafe(32) + 'Aa1!', 'email_verified': True})
             user_id = user['user_id']
             management_write('POST', 'users/' + quote(user_id, safe='') + '/roles', {'roles': [role['id']]})
             with unit_of_work() as db:
@@ -78,7 +72,7 @@ def import_users(csv: Annotated[UploadFile, File()]):
                 trainee_id = db.get(User, user_id).traineeId
             created.append({'email': row['email'], 'traineeId': trainee_id})
             ticket = management_write('POST', 'tickets/password-change', {'user_id': user_id})
-            send_system_html(row['email'], 'Welcome to Fiona Solutions', invitation(row['name'], ticket['ticket']))
+            send_system_html(row['email'], 'Welcome to ARA Solutions', invitation(row['name'], ticket['ticket'], row['email']))
         except Exception:
             # Preserve partial progress; never automatically delete a created identity.
             failed.append(row['email'])

@@ -1,4 +1,4 @@
-# Fiona backend
+# ARA Solutions LMS backend
 
 FastAPI + SQLAlchemy + PostgreSQL. This folder is an independent repository root.
 No Node.js, Next.js source, frontend folder, or Prisma runtime is required.
@@ -20,11 +20,11 @@ API docs: http://127.0.0.1:8000/docs. Health: `/health/live`.
 Use a reachable bind address and your deployment's network controls when frontend
 and backend run on different hosts. Configure frontend FASTAPI_INTERNAL_URL accordingly.
 
-Configure AUTH0_ISSUER and AUTH0_AUDIENCE to match the frontend's Auth0 API.
-The API verifies bearer-token signatures, issuer, audience and permissions itself.
-AUTH0_MANAGEMENT_CLIENT_ID/SECRET belong here for user/role administration.
-AUTH0_CLIENT_ID is the web application's public ID used for password-reset requests;
-the backend does not need its web login client secret or Next.js session secret.
+Sign-in is our own: accounts, roles, sessions and 2-step login live in the LMS database
+(`app/identity_local.py`, `app/auth_local.py`, `app/two_step.py`). Set AUTH_JWT_SECRET (at least
+32 random characters), APP_BASE_URL and the email settings in `.env.example`. The frontend calls
+`/api/auth/*` from its server and keeps the session in an httpOnly cookie; the API verifies the
+short-lived access token's signature, issuer, audience and permissions itself.
 
 ## Data and business logic
 
@@ -50,7 +50,7 @@ a colleague's absolute Windows path. Database network access must be configured 
 
 ## Providers and scheduled work
 
-All database, AWS, Auth0 Management, mail, AI and messaging credentials live only
+All database, AWS, sign-in, mail, AI and messaging credentials live only
 in this repository's local .env or deployment secret store. .env.example lists names
 without credentials. Missing provider credentials keep those integrations unavailable.
 LEAD_MANAGEMENT_WEB_APP_URL and provider redirect URIs must use the frontend origin.
@@ -72,16 +72,17 @@ Do not enable duplicate schedulers. Frontend legacy cron paths only forward HTTP
 the frontend no longer configures Vercel cron or stores the scheduler secret.
 Jobs can send real messages; configure providers and approvals before enabling them.
 
-Auth0 role provisioning is a backend operation:
+Sign-in tables are added by an explicit migration (preview without `--apply`):
 
 ```sh
-.venv/Scripts/python scripts/setup_auth0.py
+.venv/Scripts/python scripts/migrate_local_identity.py --apply --database fionalms_dev
 ```
 
-Default is an offline preview. Applying requires explicit
-`--apply --tenant your-tenant.auth0.com --resource-id API_RESOURCE_ID` and authorized
-Management API credentials. It reconciles the four LMS roles while preserving
-permissions for unrelated APIs. Assign the initial admin separately in Auth0.
+It creates the account, role, session and 2-step login tables and the four LMS roles.
+Environments that used Auth0 before copy their accounts and roles once with
+`scripts/import_auth0_identities.py` (preview by default; see its docstring). Account ids
+are kept, so enrollments and progress stay attached; people set a new password with
+"Forgot password". That script is the only code that still contacts Auth0.
 
 ## Validate and share
 
@@ -104,18 +105,17 @@ profiles, course enrollment, course-scoped batch placement, renewal and manual
 access holds. New enrollments (including bulk and CRM onboarding) expire six
 calendar months later, clamping month-end dates. Admin date inputs use UTC;
 expiry is exclusive at 00:00 UTC on the chosen date. Existing unlimited enrollments
-stay unlimited. Renewal preserves progress and does not remove holds or Auth0 blocks.
+stay unlimited. Renewal preserves progress and does not remove holds or account blocks.
 
 Policy precedence: identity block / no remaining current access after expiry →
 Blocked; manual hold → Inactive; current active enrollment → Active; existing
 all-enrollments-completed rule → Completed; otherwise Inactive. An expired course
 does not block a different current course. Expiry is evaluated on reads, without a
-scheduled job or automatically changing Auth0 login access. Completed business
+scheduled job or automatically changing sign-in access. Completed business
 semantics remain provisional. Payment due dates never automatically apply holds.
 
 LMS block actions also record a local denial so existing tokens cannot read course
-content. Auth0-console changes alone do not update this local record; use the LMS
-block/unblock action for immediate LMS-session enforcement. Previously delivered
+content. Use the LMS block/unblock action; it also signs the person out at once. Previously delivered
 video URLs and signed file URLs cannot be recalled; hosting restrictions remain necessary.
 Profile details are not copied into the audit log. Audit retention requires the
 deployment owner's privacy policy; deleting a user removes profile/access-state
@@ -155,7 +155,7 @@ The backend is deployed in Mumbai as `fiona-backend-prod` with the approved
 The initial 4096 MB request was rejected by the account's memory quota.
 Health and missing/invalid-token checks passed on the live Lambda function.
 The function uses a restricted production database login with verify-full TLS,
-the production Auth0 connection/audience, and an execution role limited to logs
+the production sign-in settings, and an execution role limited to logs
 and production S3 object prefixes. CloudWatch logs retain 14 days.
 The current database connection uses the existing public RDS endpoint; no VPC,
 NAT Gateway or database network-rule changes were made for this deployment.
@@ -178,7 +178,7 @@ Vercel independently deploys frontend branches to their corresponding projects.
 Frontend and backend releases are not atomic; keep API changes backward compatible.
 Database migrations are separate, reviewed operations, not automatic CI steps.
 
-The first production administrator and authenticated end-to-end database/Auth0
+The first production administrator and authenticated end-to-end database/sign-in
 acceptance remain outstanding. CRM's continuous recording worker is intentionally
 not started by Lambda; CRM worker and streaming compatibility remain separate work.
 
@@ -204,13 +204,13 @@ Conversion requires an email, available LMS course, running/upcoming batch with
 capacity, and explicit confirmation. It reuses an existing trainee account and
 enrollment, refuses staff/blocked identities, and saves a LeadConversion receipt
 with the original source and verified actor in the LMS enrollment transaction.
-Auth0 and CRM are separate systems: retrying after partial failure reuses the
+The sign-in account and CRM are separate: retrying after partial failure reuses the
 identity/receipt and repairs CRM status without a second enrollment. New accounts
 use Forgot password; this operation does not send an invitation or reset email.
 
 Tests: `python -m pytest tests/test_simple_leads.py`. Opt-in database tests require
 `LEADS_DB_TESTS=1` and use rollback transactions / temporary LMS tables; external
-identity calls are mocked. Live Auth0 account creation is not exercised by tests.
+identity calls are mocked.
 
 ### Incoming lead connections
 

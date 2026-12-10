@@ -21,7 +21,7 @@ Backend Main: Backend CI deploys `fiona-backend-prod` in AWS Mumbai after both r
 
 The deployment checks the uploaded package digest, public health and rejection of unauthenticated API calls. Verification failure restores the previous package and fails the workflow. Frontend and backend deployment are independent, so releases must retain API compatibility. Production administrator setup and authenticated application acceptance are separate from pipeline verification.
 
-Never commit .env files or cloud tokens. PR checks use placeholder authentication settings and require no deployment secrets. Keep environment databases, Auth0 connections, and storage prefixes separate.
+Never commit .env files or cloud tokens. PR checks use placeholder authentication settings and require no deployment secrets. Keep environment databases, sign-in secrets, and storage prefixes separate.
 
 ## Failures and rollback
 

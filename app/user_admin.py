@@ -10,7 +10,6 @@ from .auth import ALIASES, Principal, authenticate, require_permission
 from .identity_admin import management_get, management_patch, management_write, management_list
 from .models import User
 from .orm import unit_of_work
-from .config import get_settings
 from .trainee_access import TraineeProfile
 from .admin_activity import record_activity
 
@@ -79,19 +78,11 @@ def verification_link(principal: Annotated[Principal, Depends(authenticate)]):
 
 @router.post('/password-reset')
 def password_reset(principal: Annotated[Principal, Depends(authenticate)]):
-    import httpx
-    settings = get_settings()
-    if not settings.auth0_client_id:
-        raise HTTPException(503, 'Password reset is not configured')
-    user = management_get('users/' + quote(principal.subject, safe=''), {})
-    if not user.get('email'):
-        raise HTTPException(400, 'This account does not have an email address')
-    try:
-        response = httpx.post(settings.auth0_issuer.rstrip('/') + '/dbconnections/change_password', json={
-            'client_id': settings.auth0_client_id, 'email': user['email'], 'connection': settings.auth0_db_connection_name}, timeout=20)
-        response.raise_for_status()
-    except httpx.HTTPError:
-        raise HTTPException(503, 'Password reset could not be requested') from None
+    from .identity_local import _user_row, send_link
+    from .database import lms_connection
+    with lms_connection() as db:
+        row = _user_row(db, principal.subject)
+    send_link(row, 'password_reset')
     return {'message': 'Password reset email requested'}
 
 
@@ -134,6 +125,24 @@ def block(body: BlockBody, principal: Annotated[Principal, Depends(authenticate)
         management_patch('users/' + quote(body.userId, safe=''), {'blocked': body.blocked})
         record_activity(db, principal, body.userId, 'Account blocked' if body.blocked else 'Account unblocked', {})
     return {'result': 'success', 'blocked': body.blocked}
+
+
+class UserBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    userId: str = Field(min_length=1, max_length=255)
+
+
+@router.post('/two-step-reset', dependencies=[Depends(require_permission('admin:dashboards'))])
+def two_step_reset(body: UserBody, principal: Annotated[Principal, Depends(authenticate)]):
+    """Lost phone: turn off the person's 2-step login and sign them out."""
+    from .database import lms_connection
+    from .identity_admin import directory_changed
+    from .two_step import reset_by_admin
+    reset_by_admin(principal.subject, body.userId)
+    directory_changed()
+    with lms_connection() as db:
+        record_activity(db, principal, body.userId, '2-step login reset', {})
+    return {'result': 'success'}
 
 
 class RoleBody(BaseModel):
@@ -230,8 +239,6 @@ def update_user(body: UpdateBody, user_id: Annotated[str, Path(min_length=1, max
         payload['email'] = body.email
     if body.password is not None:
         payload['password'] = body.password
-    if body.email is not None or body.password is not None:
-        payload['connection'] = get_settings().auth0_db_connection_name
     updated = management_patch(path, payload) if payload else profile
     final_profile = {**profile, **(updated or {}), 'name': body.name or profile.get('name'),
         'email': body.email or profile.get('email')}
@@ -272,12 +279,12 @@ def delete_user(user_id: Annotated[str, Path(min_length=1, max_length=255)],
     try:
         management_write('DELETE', 'users/' + quote(user_id, safe=''))
     except HTTPException as error:
-        # Auth0 may have completed the delete before a local cleanup failure.
+        # The account may already be gone after an earlier failed LMS cleanup.
         # Make the retry idempotent so the LMS mirror can still be removed.
         if error.status_code != 404:
             raise
     remove_lms_profile(user_id)
-    return {'result': 'success', 'message': 'User deleted from Auth0 and the LMS'}
+    return {'result': 'success', 'message': 'User and sign-in account deleted'}
 
 
 class CreateBody(BaseModel):
@@ -305,7 +312,7 @@ def create_user(body: CreateBody, principal: Annotated[Principal, Depends(authen
         raise HTTPException(422, 'Complete the required trainee profile fields')
     display_name = f'{body.profile.firstName} {body.profile.lastName}' if name == 'trainee' else body.name
     user = management_write('POST', 'users', {'email': body.email, 'password': body.password,
-        'name': display_name, 'email_verified': True, 'connection': get_settings().auth0_db_connection_name,
+        'name': display_name, 'email_verified': True,
         **({'user_metadata': {'phoneNumber': body.phone.strip(), 'address': body.address.strip()}} if name == 'trainer' else {})})
     user_id = user['user_id']
     management_write('POST', 'users/' + quote(user_id, safe='') + '/roles', {'roles': [body.roleId]})

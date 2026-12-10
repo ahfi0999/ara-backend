@@ -117,3 +117,14 @@ def test_playback_requires_learner_permission_before_database(monkeypatch):
             assert client.get('/api/lms/trainee/lessons/1/playback').status_code == 403
             assert client.post('/api/lms/trainee/lessons/1/playback/session').status_code == 403
     finally: app.dependency_overrides.clear()
+
+
+def test_replaced_video_restarts_tracking_instead_of_blocking(database):
+    db,topic,(user,_)=database
+    session=playback.start_playback(topic['id'],user)['sessionId']
+    send(db,topic,user,session,1,0,40)
+    db.execute('''UPDATE "LearningPlaybackSession" SET "lastSeen"=clock_timestamp()-interval '15 seconds' WHERE "userId"=%s''',(user.subject,))
+    # The trainer swapped in a 300-second video: the save succeeds and old coverage is dropped.
+    saved=playback.save_playback(topic['id'],playback.Heartbeat(sessionId=session,sequence=2,position=10,
+        duration=300,watchedSeconds=10,ranges=[[0,10]]),user)
+    assert saved['videoDurationSec']==300 and saved['lastPositionSec']==10 and saved['status']=='IN_PROGRESS'

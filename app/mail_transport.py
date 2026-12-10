@@ -56,14 +56,50 @@ def send_message(account, to, subject, body, in_reply_to=None):
     send_system_html(to, subject, html_body(body))
 
 
-def send_system_html(to, subject, html):
+def capture_email(folder, to, subject, html_text, text=None):
+    """Local testing: keep the email as an .eml file (open it with any mail app) instead of sending."""
+    from datetime import datetime
+    from pathlib import Path
+    import secrets
+    message = EmailMessage()
+    message['From'] = get_settings().email_from or 'ARA Solutions <no-reply@lms.local>'
+    message['To'], message['Subject'] = to, subject
+    message.set_content(text or 'This email has an HTML version.', cte='8bit')
+    message.add_alternative(html_text, subtype='html', cte='8bit')
+    path = Path(folder)
+    path.mkdir(parents=True, exist_ok=True)
+    file = path / f'{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}.eml'
+    file.write_bytes(bytes(message))
+    return file
+
+
+def send_system_html(to, subject, html, text=None):
+    """Platform email (account emails, welcome emails). Order: local capture folder, Amazon SES, Resend."""
     settings = get_settings()
+    if settings.email_capture_dir:
+        capture_email(settings.email_capture_dir, to, subject, html, text)
+        return
+    if settings.ses_region and settings.email_from:
+        try:
+            import boto3
+            from botocore.config import Config
+            from botocore.exceptions import BotoCoreError, ClientError
+            content = {'Subject': {'Data': subject, 'Charset': 'UTF-8'}, 'Body': {'Html': {'Data': html, 'Charset': 'UTF-8'}}}
+            if text:
+                content['Body']['Text'] = {'Data': text, 'Charset': 'UTF-8'}
+            boto3.client('sesv2', region_name=settings.ses_region,
+                         config=Config(connect_timeout=10, read_timeout=20, retries={'max_attempts': 2})).send_email(
+                FromEmailAddress=settings.email_from, Destination={'ToAddresses': [to]}, Content={'Simple': content})
+            return
+        except (BotoCoreError, ClientError):
+            raise HTTPException(503, 'Email provider did not confirm delivery') from None
     if not settings.resend_api_key or not settings.email_from:
         raise HTTPException(503, 'System email is not configured')
     try:
         response = httpx.post('https://api.resend.com/emails',
             headers={'Authorization': 'Bearer ' + settings.resend_api_key},
-            json={'from': settings.email_from, 'to': [to], 'subject': subject, 'html': html}, timeout=20)
+            json={'from': settings.email_from, 'to': [to], 'subject': subject, 'html': html,
+                  **({'text': text} if text else {})}, timeout=20)
         response.raise_for_status()
     except httpx.HTTPError:
         raise HTTPException(503, 'Email provider did not confirm delivery') from None

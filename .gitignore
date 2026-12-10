@@ -7,3 +7,6 @@ __pycache__/
 pytest-cache-files-*/
 *.pyc
 .runtime/
+
+# Account emails captured during local testing
+.local-emails/
