@@ -31,7 +31,7 @@ def test_unsigned_and_oversized_webhooks_never_touch_database():
     webhook._hits.clear()
 
 
-def test_signed_raw_form_reaches_parser_without_auth0_session():
+def test_signed_raw_form_reaches_parser_without_a_sign_in_session():
     cfg=Settings(_env_file=None,twilio_auth_token='fixture',twilio_webhook_url='https://example.test/api/webhooks/twilio')
     form={'Body':'Hello + world','ExtraField':'forward compatible'}
     signature=base64.b64encode(hmac.new(b'fixture',(cfg.twilio_webhook_url+''.join(k+form[k] for k in sorted(form))).encode(),hashlib.sha1).digest()).decode()

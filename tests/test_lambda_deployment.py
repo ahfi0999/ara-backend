@@ -51,3 +51,28 @@ def test_code_only_deploy_and_rollback(deploy, monkeypatch, fail_smoke):
         assert updates[1][-1].endswith('lambda-previous.zip')
     assert not any(call[0] == 'update-function-configuration' for call in calls)
     assert not (deploy.ROOT / '.runtime/lambda-previous.zip').exists()
+
+
+def load_deploy(monkeypatch, **env):
+    for key in ('LAMBDA_FUNCTION', 'LAMBDA_URL'):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    spec = importlib.util.spec_from_file_location('deploy_lambda_target',
+        Path(__file__).parents[1] / 'scripts/deploy_lambda.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_deploy_target_defaults_to_production(monkeypatch):
+    module = load_deploy(monkeypatch)
+    assert module.FUNCTION == 'fiona-backend-prod'
+    assert module.URL.startswith('https://') and not module.URL.endswith('/')
+
+
+def test_deploy_target_follows_environment(monkeypatch):
+    module = load_deploy(monkeypatch, LAMBDA_FUNCTION='fiona-backend-qa',
+                         LAMBDA_URL='https://qa.example.invalid/')
+    assert module.FUNCTION == 'fiona-backend-qa'
+    assert module.URL == 'https://qa.example.invalid'

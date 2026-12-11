@@ -1,6 +1,6 @@
 """Idempotent LMS enrollment; its receipt commits in the same LMS transaction.
 
-Auth0 and CRM cannot participate in the LMS transaction. Retrying finds the same
+The sign-in account and CRM cannot participate in the LMS transaction. Retrying finds the same
 identity by email and the durable receipt, then repairs CRM's display status.
 """
 import json
@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 from fastapi import HTTPException
 from sqlalchemy import select, text
-from .config import get_settings
 from .identity_admin import management_get, management_list, management_write
 from .models import Enrollment, TrainingProgram, User
 from .crm_linking import link_enrollment
@@ -58,7 +57,6 @@ def enroll_lead(lead, tenant, program_id, batch_id, principal):
             try:
                 account = management_write('POST', 'users', {
                     'email': email, 'name': lead['name'], 'email_verified': False,
-                    'connection': get_settings().auth0_db_connection_name,
                     'password': secrets.token_urlsafe(32) + 'Aa1!',
                     'user_metadata': {'phoneNumber': lead.get('phone') or ''}})
             except HTTPException as exc:

@@ -1,15 +1,19 @@
-"""Deploy code only; preserve Lambda secrets/settings and restore code on failure."""
+"""Deploy code only; preserve Lambda secrets/settings and restore code on failure.
+
+Deploys to production unless LAMBDA_FUNCTION and LAMBDA_URL name another environment's Lambda.
+"""
 import base64
 import hashlib
 import json
+import os
 import subprocess
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-FUNCTION = 'fiona-backend-prod'
-URL = 'https://sz52t4g4fyjhzoz74tn67rb74u0jtwkw.lambda-url.ap-south-1.on.aws'
+FUNCTION = os.environ.get('LAMBDA_FUNCTION') or 'fiona-backend-prod'
+URL = (os.environ.get('LAMBDA_URL') or 'https://sz52t4g4fyjhzoz74tn67rb74u0jtwkw.lambda-url.ap-south-1.on.aws').rstrip('/')
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -57,7 +61,7 @@ def main():
         if config['CodeSha256'] != expected:
             raise RuntimeError('Deployed package digest does not match tested source')
         smoke()
-        print('Production Lambda updated; package digest, health and authentication checks passed.')
+        print(f'{FUNCTION} updated; package digest, health and authentication checks passed.')
     except Exception:
         if updated:
             aws('wait', 'function-updated-v2', '--function-name', FUNCTION)

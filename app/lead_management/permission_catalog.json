@@ -114,7 +114,7 @@
     {
       "key": "agents",
       "label": "AI agents",
-      "description": "Fiona chat, scoring, NBA, forecast, outreach.",
+      "description": "Assistant chat, scoring, NBA, forecast, outreach.",
       "levels": [
         {
           "key": "read",
