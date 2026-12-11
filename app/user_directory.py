@@ -9,9 +9,8 @@ from threading import Lock
 from time import monotonic
 from typing import Literal
 from urllib.parse import quote
-from fastapi import HTTPException
 from .database import lms_connection
-from .identity_admin import management_get, management_list
+from .identity_admin import management_list
 
 UserStatus = Literal['Active', 'Inactive', 'Completed', 'Blocked']
 _snapshot_lock = Lock()
@@ -29,8 +28,8 @@ def clear_identity_cache():
 def identity_snapshot():
     """Single-flight short cache for dropdown/search bursts, not authorization.
 
-    Local identity writes invalidate immediately. Changes made in Auth0 itself
-    appear within 20 seconds. Enrollment status is always queried fresh.
+    Account changes made through the LMS invalidate it immediately; anything else
+    appears within 20 seconds. Enrollment status is always queried fresh.
     """
     global _snapshot, _snapshot_until
     from .user_admin import roles_list
@@ -82,19 +81,9 @@ def status_facts(db, ids):
 
 
 def identity_users():
-    # Auth0 search is capped at 1,000. Fail explicitly rather than displaying
-    # incorrect filter counts for an incomplete directory.
-    result = []
-    for page in range(10):
-        response = management_get('users', {'page': page, 'per_page': 100, 'include_totals': 'true',
-            'sort': 'user_id:1', 'fields': 'user_id,name,email,picture,last_login,blocked,email_verified,created_at,phone_number,user_metadata'})
-        batch = response if isinstance(response, list) else response.get('users', [])
-        if isinstance(response, dict) and response.get('total', 0) > 1000:
-            raise HTTPException(503, 'Directory exceeds the identity search limit. Contact support to enable a larger directory index.')
-        result.extend(batch)
-        if len(batch) < 100 or (isinstance(response, dict) and len(result) >= response.get('total', 1001)):
-            return result
-    raise HTTPException(503, 'Identity directory search limit reached; results cannot be shown completely.')
+    """Every account, read a page of 100 at a time."""
+    return management_list('users', {'sort': 'user_id:1', 'fields': 'user_id,name,email,picture,last_login,blocked,'
+        'email_verified,created_at,phone_number,user_metadata,multifactor'})
 
 
 def directory():
@@ -115,6 +104,7 @@ def directory():
         result.append(dict(id=uid, name=user.get('name') or user.get('email') or 'Unnamed user',
             email=user.get('email') or '', picture=user.get('picture'), lastLogin=user.get('last_login'),
             blocked=bool(user.get('blocked')), emailVerified=user.get('email_verified'), createdAt=user.get('created_at'),
+            twoStep=bool(user.get('multifactor')),
             role=user_roles[0] if user_roles else None, roles=user_roles, traineeId=local.get(uid),
             status=account_status(user.get('blocked'), names, enrollment.get(uid), profiles.get(uid, False))))
     result.sort(key=lambda u: (u['name'].casefold(), u['id']))

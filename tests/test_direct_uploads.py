@@ -14,7 +14,7 @@ def setup(monkeypatch):
     s3.head_object.return_value = {'ContentLength': 8000000, 'ContentType': 'application/pdf'}
     monkeypatch.setattr(uploads, 'get_settings', lambda: settings)
     monkeypatch.setattr(uploads, 's3_client', lambda: s3)
-    return settings, s3, Principal(subject='auth0|owner', permissions=frozenset({'update:training-programs'}))
+    return settings, s3, Principal(subject='local|owner', permissions=frozenset({'update:training-programs'}))
 
 
 def request(owner, **changes):

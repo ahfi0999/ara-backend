@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import text
 from ..auth import Principal, require_permission
-from ..config import get_settings
 from ..identity_admin import management_get
 from .database import default_tenant, tenant_session
 
@@ -22,11 +21,9 @@ def directory_profile(subject):
 
     Unverified-email accounts intentionally recheck the directory for verified
     email adoption. A page can request that same profile many times concurrently.
-    Scope the bounded cache to the full identity environment and never cache errors.
+    The cache is bounded and never caches errors.
     """
-    settings = get_settings()
-    key = (settings.auth0_issuer, settings.auth0_management_client_id,
-           settings.auth0_db_connection_name, settings.auth0_audience, subject)
+    key = subject
     with _profile_lock:
         cached = _profiles.get(key)
         if cached and cached[0] > monotonic():

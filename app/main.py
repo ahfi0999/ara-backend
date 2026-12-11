@@ -25,6 +25,7 @@ from .attachments import router as attachments_router
 from .profile import router as profile_router
 from .file_access import router as file_access_router
 from .user_admin import router as user_admin_router
+from .auth_local import router as auth_local_router
 from .email_admin import router as email_admin_router
 from .mail_api import router as mail_router
 from .mailbox import router as mailbox_router
@@ -115,7 +116,7 @@ from .admin_activity import router as admin_activity_router
 from .assignment_warnings import router as assignment_warnings_router
 from .dashboard_alerts import router as dashboard_alerts_router
 
-app = FastAPI(title='Fiona Beta API', version='0.1.0', lifespan=lifespan)
+app = FastAPI(title='ARA Solutions LMS API', version='0.1.0', lifespan=lifespan)
 from .simple_leads import router as simple_leads_router
 app.include_router(simple_leads_router)
 from .lead_connection_setup import router as lead_connection_setup_router
@@ -155,6 +156,7 @@ app.include_router(file_access_router)
 from .direct_uploads import router as direct_uploads_router
 app.include_router(direct_uploads_router)
 app.include_router(user_admin_router)
+app.include_router(auth_local_router)
 app.include_router(email_admin_router)
 app.include_router(mail_router)
 app.include_router(mailbox_router)

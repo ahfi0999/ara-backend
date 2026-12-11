@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, text
 from .auth import Principal, require_permission
-from .config import get_settings
 from .models import CRM, Enrollment, TrainingProgram, User
 from .trainee_access import six_months
 from .orm import unit_of_work
@@ -50,7 +49,7 @@ def onboard(crm_id:int,body:OnboardBody,principal:Annotated[Principal,Depends(re
         if not account:
             try:
                 account=management_write('POST','users',{'email':email,'name':f'{value.firstName} {value.lastName}',
-                    'connection':get_settings().auth0_db_connection_name,'password':secrets.token_urlsafe(32)+'Aa1!','email_verified':False})
+                    'password':secrets.token_urlsafe(32)+'Aa1!','email_verified':False})
             except HTTPException as exc:
                 if exc.status_code!=409: raise
                 matches=management_get('users-by-email',{'email':email})

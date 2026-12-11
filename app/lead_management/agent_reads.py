@@ -16,7 +16,7 @@ META=json.loads(Path(__file__).with_name('agent_meta.json').read_text(encoding='
 
 def public_key(key):return 'fiona' if key == 'edify' else key
 
-def public_name(name):return name.replace('Digital Edify', 'Fiona Solutions').replace('Edify', 'Fiona').replace('Kona', 'Fiona')
+def public_name(name):return name.replace('Digital Edify', 'ARA Solutions').replace('Edify', 'ARA').replace('Kona', 'ARA')
 
 def meta(key):return META.get(key,META['_fallback'])
 

@@ -8,12 +8,21 @@ class Settings(BaseSettings):
         env_file=Path(__file__).resolve().parents[1] / '.env',
         extra='ignore',
     )
-    auth0_issuer: str = ''
-    auth0_audience: str = ''
-    auth0_management_client_id: str = ''
-    auth0_management_client_secret: str = ''
-    auth0_db_connection_name: str = 'Username-Password-Authentication'
-    auth0_client_id: str = ''
+    # Sign-in: our own accounts, sessions and password emails (app/identity_local.py, app/auth_local.py).
+    auth_jwt_secret: str = ''  # signs our access tokens and password links; at least 32 characters
+    auth_access_minutes: int = 15  # access token lifetime; the session renews it silently
+    auth_session_days: int = 30  # a session ends after this many days even when in use
+    app_base_url: str = ''  # the LMS web address used in emailed links, e.g. https://lms.example.com
+    # 2-step login (app/two_step.py): accounts with these roles must use an authenticator app;
+    # everyone else can turn it on from their profile. Comma-separated role names.
+    auth_two_step_roles: str = 'admin'
+    # Encrypts the authenticator secrets kept in the database. Empty: derived from AUTH_JWT_SECRET.
+    # Set it separately so that changing AUTH_JWT_SECRET does not disconnect everyone's app.
+    auth_two_step_key: str = ''
+    # Account emails: saved as .eml files in this folder instead of being sent (local testing).
+    email_capture_dir: str = ''
+    ses_region: str = ''  # send account emails through Amazon SES in this region (EMAIL_FROM is the sender)
+    support_email: str = ''  # shown in the footer of account emails when set
     lms_database_url: str = ''
     lead_management_app_database_url: str = ''
     lead_management_tenant_id: str = ''

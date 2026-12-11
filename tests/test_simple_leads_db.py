@@ -1,4 +1,4 @@
-"""Opt-in development checks. All record writes roll back; Auth0 is mocked."""
+"""Opt-in development checks. All record writes roll back; sign-in accounts are mocked."""
 import os
 from contextlib import contextmanager
 from types import SimpleNamespace

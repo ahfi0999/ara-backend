@@ -11,7 +11,7 @@ router = APIRouter(prefix='/api/lms/admin', tags=['LMS administration'],
 @router.get('/trainees')
 def trainees():
     # Match existing role filtering and stable FSI identity repair; never include
-    # all Auth0 accounts just because a local User mirror exists.
+    # every account just because a local User mirror exists.
     all_users, _ = directory()
     users = filter_users(all_users, role='trainee')
     blocked = {u['id'] for u in users if u['blocked']}

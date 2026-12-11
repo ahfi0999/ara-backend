@@ -41,7 +41,7 @@ def export_enrolled(program_id: int):
     for start in range(0, len(ids), 10):
         subset = ids[start:start+10]
         users = management_get('users', {'q': 'user_id:(' + ' OR '.join(json.dumps(x) for x in subset) + ')',
-            'per_page': 100, 'search_engine': 'v3', 'fields': 'user_id,name,email,last_login'})
+            'per_page': 100, 'fields': 'user_id,name,email,last_login'})
         for user in users:
             values = [str(user.get(k) or ('never' if k == 'last_login' else '')) for k in ('user_id','name','email','last_login')]
             writer.writerow(["'" + x if x.startswith(('=', '+', '-', '@', '\t', '\r')) else x for x in values])
@@ -160,7 +160,7 @@ def enrolled_by(program_id: int, page: Annotated[int, Query(ge=0)] = 0):
         ids = program.users or []
     subset = ids[page * 10:page * 10 + 10]
     users = management_get('users', {'q': 'user_id:(' + ' OR '.join(json.dumps(x) for x in subset) + ')',
-        'search_engine': 'v3', 'per_page': 10, 'fields': 'user_id,name,picture,last_login,email,email_verified'}) if subset else []
+        'per_page': 10, 'fields': 'user_id,name,picture,last_login,email,email_verified'}) if subset else []
     return {'result': 'success', 'page': page, 'total': len(ids), 'users': [dict(id=u['user_id'],
         name=u.get('name'), email=u.get('email'), picture=u.get('picture'), lastLogin=u.get('last_login'),
         emailVerified=u.get('email_verified')) for u in users]}
