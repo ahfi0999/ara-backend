@@ -25,7 +25,7 @@ def test_invitation_escapes_untrusted_name():
 
 
 def test_verification_uses_signed_identity_and_does_not_resend_when_verified():
-    app.dependency_overrides[authenticate] = lambda: Principal(subject='auth0|fixture', permissions=frozenset())
+    app.dependency_overrides[authenticate] = lambda: Principal(subject='local|fixture', permissions=frozenset())
     try:
         with TestClient(app) as client, patch.object(user_admin, 'management_get', return_value={'email_verified': True}), \
              patch.object(user_admin, 'management_write') as write:

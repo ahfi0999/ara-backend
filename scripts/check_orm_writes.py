@@ -1,6 +1,6 @@
 """Real PostgreSQL ORM checks using TEMP tables and rolled-back transactions.
 
-Storage and Auth0 are mocked. No live application rows or sequences are mutated.
+Storage and sign-in are mocked. No live application rows or sequences are mutated.
 """
 from contextlib import contextmanager, ExitStack
 from pathlib import Path

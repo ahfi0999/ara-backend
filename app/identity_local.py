@@ -4,8 +4,7 @@ Everything lives in the LMS database (migrations/20261130_local_identity.sql).
 
 `get`, `write` and `patch` answer the directory paths the LMS calls through
 identity_admin.management_* (users, users-by-email, users/{id}/roles, roles/{id}/users, ...).
-The shapes (user_id, email_verified, user_metadata, ...) are the ones the LMS was built on when
-accounts lived with Auth0, so those modules did not need to change.
+The shapes (user_id, email_verified, user_metadata, ...) are the ones those modules already use.
 
 Sign-in: a password check starts a session. The browser keeps the session token in an httpOnly
 cookie (set by the web app); the API is called with a short-lived access token (JWT, HS256) that

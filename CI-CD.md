@@ -15,7 +15,7 @@ Checks run on pushes and pull requests to all three branches. The promotion chec
 
 Backend Dev and QA: Backend CI deploys `fiona-backend-dev` (from `dev`) and `fiona-backend-qa` (from `qa`) in AWS Mumbai after both required jobs succeed, the same way as Main below. Each branch has its own OIDC role (`fiona-github-dev-deploy`, `fiona-github-qa-deploy`) that can update only its own function's code. The roles match this repository by its fixed GitHub ID, so renaming the repository does not break them. A push does not promote code to the next environment. The older Render Dev and QA services still follow their branches until they are switched off.
 
-Frontend: native Vercel GitHub integration deploys `dev`, `qa`, and `main` to the Fiona Dev, QA, and Prod projects respectively. Each project uses its own saved environment variables. The older token-based Actions deployment stays disabled (`VERCEL_CD_ENABLED` is not true); native integration needs no Vercel token in GitHub. Vercel builds independently of Actions; branch protections gate QA/Main merges.
+Frontend: the frontend repository deploys its own Dev and QA website Lambdas (https://learn-dev.arasolutions.in, https://learn-qa.arasolutions.in) after its checks pass; see its CI-CD.md.
 
 Backend Main: Backend CI deploys `fiona-backend-prod` in AWS Mumbai after both required jobs succeed. GitHub obtains short-lived AWS credentials through OIDC, restricted to this repository's `main` branch. The role can read/update only this function's code; it cannot change configuration, secrets, IAM roles or databases. The existing 3008 MB setting stays unchanged. A manual Backend CI run on Main can retry deployment.
 
