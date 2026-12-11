@@ -80,7 +80,7 @@ def test_identity_writes_invalidate_but_reads_do_not(monkeypatch):
 
 def test_search_groups_limits_encoding_and_sql_parameters(monkeypatch):
     users = rows()
-    users[0].update(id='auth0|a&b', name='Name & User')
+    users[0].update(id='local|a&b', name='Name & User')
     monkeypatch.setattr(admin_search, 'directory', lambda: (users, []))
     statements = []
     class DB:
@@ -98,7 +98,7 @@ def test_search_groups_limits_encoding_and_sql_parameters(monkeypatch):
     assert set(result['groups']) == {'trainees', 'trainers', 'batches', 'courses'}
     assert result['hasMore']['trainees'] is True
     assert len(result['groups']['trainees']) == 2
-    assert result['groups']['trainees'][0]['href'].endswith('auth0%7Ca%26b')
+    assert result['groups']['trainees'][0]['href'].endswith('local%7Ca%26b')
     assert result['groups']['batches'][0]['href'] == '/admin/batches?batchId=4'
     assert result['groups']['courses'][0]['href'] == '/admin/training-programs/4'
     admin_search.search("%_' OR 1=1", 2)

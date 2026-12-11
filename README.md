@@ -69,7 +69,7 @@ On a long-running server, `RECORDING_SYNC_MINUTES=10` runs the recording sync in
 instead; on Lambda leave it at 0 and use the scheduled call above (never both).
 
 Do not enable duplicate schedulers. Frontend legacy cron paths only forward HTTP;
-the frontend no longer configures Vercel cron or stores the scheduler secret.
+the frontend does not store the scheduler secret.
 Jobs can send real messages; configure providers and approvals before enabling them.
 
 Sign-in tables are added by an explicit migration (preview without `--apply`):
@@ -79,10 +79,7 @@ Sign-in tables are added by an explicit migration (preview without `--apply`):
 ```
 
 It creates the account, role, session and 2-step login tables and the four LMS roles.
-Environments that used Auth0 before copy their accounts and roles once with
-`scripts/import_auth0_identities.py` (preview by default; see its docstring). Account ids
-are kept, so enrollments and progress stay attached; people set a new password with
-"Forgot password". That script is the only code that still contacts Auth0.
+Administrators then create accounts in the LMS; people set their password from the emailed link.
 
 ## Validate and share
 
@@ -160,12 +157,13 @@ and production S3 object prefixes. CloudWatch logs retain 14 days.
 The current database connection uses the existing public RDS endpoint; no VPC,
 NAT Gateway or database network-rule changes were made for this deployment.
 
-The production frontend is `https://fiona-frontend-prod.vercel.app`. File uploads
+The websites run on AWS Lambda: https://learn-dev.arasolutions.in (Dev),
+https://learn-qa.arasolutions.in (QA) and https://learn.arasolutions.in (production). File uploads
 use authorized direct-to-S3 POSTs followed by backend verification; file bytes
 do not pass through Lambda's buffered request body.
 
-Promote changes with pull requests: `dev` -> `qa` -> `main`. Render deploys Dev
-and QA after checks pass. On main, Backend CI runs tests and the container smoke
+Promote changes with pull requests: `dev` -> `qa` -> `main`. Backend CI deploys the Dev
+and QA Lambdas after checks pass. On main, Backend CI runs tests and the container smoke
 check, packages that commit, and deploys Lambda using short-lived GitHub OIDC
 credentials. The AWS role trusts only this repository's main branch and permits
 code updates on `fiona-backend-prod` only. No AWS access keys are stored in GitHub.
@@ -174,7 +172,7 @@ access rejection. Failed verification restores the previous code. Configuration,
 secrets, memory, database schema and IAM permissions are not changed by CI.
 To retry the current main release, run Backend CI manually on main in Actions.
 
-Vercel independently deploys frontend branches to their corresponding projects.
+The frontend repository deploys its own website Lambdas from the same branches.
 Frontend and backend releases are not atomic; keep API changes backward compatible.
 Database migrations are separate, reviewed operations, not automatic CI steps.
 

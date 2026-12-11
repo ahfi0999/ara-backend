@@ -1,6 +1,6 @@
 """Exercise writes against session-local TEMP tables, then roll everything back.
 
-No application records, Auth0 accounts or persistent sequences are modified.
+No application records, sign-in accounts or persistent sequences are modified.
 """
 from contextlib import contextmanager
 from pathlib import Path

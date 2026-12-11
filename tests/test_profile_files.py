@@ -9,7 +9,7 @@ from app import profile, file_access
 
 @pytest.fixture
 def client():
-    app.dependency_overrides[authenticate] = lambda: Principal(subject='auth0|learner', permissions=frozenset(['read:my-training']))
+    app.dependency_overrides[authenticate] = lambda: Principal(subject='local|learner', permissions=frozenset(['read:my-training']))
     with TestClient(app) as client:
         yield client
     app.dependency_overrides.clear()
@@ -20,7 +20,7 @@ def test_profile_targets_verified_subject(client):
          patch.object(profile, 'management_patch') as update:
         response = client.put('/api/lms/me/profile', data={'name': 'Learner', 'email': 'learner@example.test', 'userId': 'other-user'})
         assert response.status_code == 204
-        assert update.call_args.args == ('users/auth0%7Clearner', {'name': 'Learner', 'email': 'learner@example.test'})
+        assert update.call_args.args == ('users/local%7Clearner', {'name': 'Learner', 'email': 'learner@example.test'})
 
 
 def test_failed_profile_update_preserves_old_avatar(client):

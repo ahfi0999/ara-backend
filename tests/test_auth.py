@@ -18,7 +18,7 @@ def client(monkeypatch):
 
 def token(key=SECRET, **changes):
     now = datetime.now(timezone.utc)
-    claims = dict(sub='auth0|test', sid='session-1', iss=identity_local.ISSUER, aud=identity_local.AUDIENCE,
+    claims = dict(sub='local|test', sid='session-1', iss=identity_local.ISSUER, aud=identity_local.AUDIENCE,
                   iat=now, exp=now + timedelta(minutes=5), permissions=['read:courses'])
     claims.update(changes)
     return jwt.encode(claims, key, algorithm='HS256')
