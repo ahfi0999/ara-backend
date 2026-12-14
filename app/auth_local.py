@@ -1,5 +1,6 @@
 """Sign-in API for our own accounts. The web app calls these from its server and keeps the
 session token in an httpOnly cookie; browsers never see either token."""
+import hmac
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -7,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import identity_local, two_step
 from .auth import Principal, authenticate
+from .config import get_settings
 
 
 router = APIRouter(prefix='/api/auth', tags=['Sign-in'])
@@ -59,9 +61,16 @@ class TurnOff(Code):
 
 
 def visitor(request: Request) -> str:
-    """The person's address as passed on by the web app's server (it calls us, not the browser)."""
-    forwarded = request.headers.get('x-visitor-ip', '').split(',')[0].strip()
-    return (forwarded or (request.client.host if request.client else '') or 'unknown')[:64]
+    """The person's address, for sign-in limits. The web app's server passes it on together with
+    the shared key; without that key (someone calling us directly) the request counts as the
+    address it comes from, so a made-up address cannot get round the limits."""
+    key = get_settings().visitor_forward_key
+    given = request.headers.get('x-visitor-key', '')
+    if key and given and hmac.compare_digest(given.encode(), key.encode()):
+        forwarded = request.headers.get('x-visitor-ip', '').strip()
+        if forwarded:
+            return forwarded[:64]
+    return ((request.client.host if request.client else '') or 'unknown')[:64]
 
 
 def agent(request: Request) -> str:
