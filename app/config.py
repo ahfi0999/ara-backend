@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     # Encrypts the authenticator secrets kept in the database. Empty: derived from AUTH_JWT_SECRET.
     # Set it separately so that changing AUTH_JWT_SECRET does not disconnect everyone's app.
     auth_two_step_key: str = ''
+    # Shared with the web app's server (its VISITOR_FORWARD_KEY), which sends it with each
+    # visitor's address. Sign-in limits trust a passed-on address only when this key comes with
+    # it; anyone calling the API directly is counted by the address they connect from.
+    visitor_forward_key: str = ''
     # Account emails: saved as .eml files in this folder instead of being sent (local testing).
     email_capture_dir: str = ''
     ses_region: str = ''  # send account emails through Amazon SES in this region (EMAIL_FROM is the sender)
