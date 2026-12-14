@@ -100,10 +100,16 @@ def test_search_groups_limits_encoding_and_sql_parameters(monkeypatch):
     assert len(result['groups']['trainees']) == 2
     assert result['groups']['trainees'][0]['href'].endswith('local%7Ca%26b')
     assert result['groups']['batches'][0]['href'] == '/admin/batches?batchId=4'
+    assert result['groups']['batches'][0]['detail'] == 'ARA-B4 · Name course'
     assert result['groups']['courses'][0]['href'] == '/admin/training-programs/4'
     admin_search.search("%_' OR 1=1", 2)
     assert statements[-1][1][0] == "%\\%\\_' OR 1=1%"
     assert "OR 1=1" not in statements[-1][0]
+
+    for typed in ('ARA-B12', '[ara-b12]', 'b12', 'ARAB12'):
+        admin_search.search(typed, 2)
+        batch_sql, batch_params = statements[-1]
+        assert 'b.id=%s' in batch_sql and batch_params == (12, 3)
 
 
 def test_search_authorization_and_validation(monkeypatch):
