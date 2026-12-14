@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from email import policy
 from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
-from time import monotonic
+import time
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
@@ -33,8 +33,14 @@ HEADERS = 'BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO DATE)]'
 
 # Signing in to Gmail takes seconds, and every request used to sign in again.
 # A few signed-in connections per account are kept and reused while they are fresh.
+# Idle time is measured on the wall clock: on Lambda the server is paused between
+# requests, and a paused server's monotonic clock may not count that time.
 IDLE_LIMIT = 240
 POOL_SIZE = 3
+IO_TIMEOUT = 20
+# A reused connection gets a short first answer time, so a silently dropped one is
+# replaced quickly instead of waiting out the full timeout.
+PROBE_TIMEOUT = 8
 _pool: dict[tuple, list[tuple[imaplib.IMAP4_SSL, float]]] = {}
 _pool_lock = threading.Lock()
 
@@ -69,7 +75,7 @@ def _close(client):
 
 
 def _sign_in(account):
-    client = imaplib.IMAP4_SSL(account.imapHost, account.imapPort, ssl_context=ssl.create_default_context(), timeout=20)
+    client = imaplib.IMAP4_SSL(account.imapHost, account.imapPort, ssl_context=ssl.create_default_context(), timeout=IO_TIMEOUT)
     try:
         ok(client.login(account.email, account.appPassword))
         # The greeting lists capabilities from before sign-in (Gmail adds MOVE only after it).
@@ -81,7 +87,7 @@ def _sign_in(account):
 
 
 def _checkout(account):
-    key, now, found, expired = _pool_key(account), monotonic(), None, []
+    key, now, found, expired = _pool_key(account), time.time(), None, []
     with _pool_lock:
         for other, idle in _pool.items():
             fresh = [(client, used) for client, used in idle if now - used < IDLE_LIMIT]
@@ -94,11 +100,17 @@ def _checkout(account):
     return (found, True) if found is not None else (_sign_in(account), False)
 
 
+def _set_timeout(client, seconds):
+    sock = getattr(client, 'sock', None)
+    if sock is not None:
+        sock.settimeout(seconds)
+
+
 def _checkin(account, client):
     with _pool_lock:
         idle = _pool.setdefault(_pool_key(account), [])
         if len(idle) < POOL_SIZE:
-            idle.append((client, monotonic()))
+            idle.append((client, time.time()))
             return
     _close(client)
 
@@ -111,7 +123,11 @@ def mailbox(account, folder, readonly=True):
         for attempt in (1, 2):
             client, reused = _checkout(account)
             try:
+                if reused:
+                    _set_timeout(client, PROBE_TIMEOUT)
                 count = ok(client.select('"' + folder + '"', readonly=readonly))
+                if reused:
+                    _set_timeout(client, IO_TIMEOUT)
                 break
             except (OSError, imaplib.IMAP4.abort):
                 # The server or network dropped an idle connection: sign in afresh, once.

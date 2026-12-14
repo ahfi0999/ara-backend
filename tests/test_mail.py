@@ -134,3 +134,35 @@ def test_connections_are_reused_and_dropped_ones_replaced(monkeypatch):
     with mailbox.mailbox(account, 'INBOX') as (fourth, _):
         assert fourth is not third and len(made) == 3
     mailbox._pool.clear()
+
+
+def test_idle_connections_age_on_the_wall_clock_and_reuse_checks_quickly(monkeypatch):
+    clock = [1000.0]
+    timeouts = []
+    class Fake:
+        def __init__(self, *args, **kwargs):
+            self.capabilities = ('IMAP4REV1',)
+            self.sock = SimpleNamespace(settimeout=timeouts.append)
+        def login(self, *args):
+            return 'OK', [b'ok']
+        def capability(self):
+            return 'OK', [b'IMAP4rev1']
+        def select(self, *args, **kwargs):
+            return 'OK', [b'1']
+        def logout(self):
+            return 'BYE', []
+    monkeypatch.setattr(mailbox.imaplib, 'IMAP4_SSL', Fake)
+    monkeypatch.setattr(mailbox.time, 'time', lambda: clock[0])
+    mailbox._pool.clear()
+    account = SimpleNamespace(id=9, imapHost='imap.example.test', imapPort=993, email='a@example.test', appPassword='x')
+    with mailbox.mailbox(account, 'INBOX') as (first, _):
+        pass
+    clock[0] += 60
+    with mailbox.mailbox(account, 'INBOX') as (second, _):
+        assert second is first
+    assert timeouts == [mailbox.PROBE_TIMEOUT, mailbox.IO_TIMEOUT]
+    # Paused longer than the limit (as a Lambda server can be): sign in afresh.
+    clock[0] += mailbox.IDLE_LIMIT + 1
+    with mailbox.mailbox(account, 'INBOX') as (third, _):
+        assert third is not first
+    mailbox._pool.clear()
