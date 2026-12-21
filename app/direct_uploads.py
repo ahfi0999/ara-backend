@@ -11,14 +11,13 @@ from .config import get_settings
 from .storage import s3_client
 
 router = APIRouter(prefix='/api/lms/utils', tags=['Files'])
-Purpose = Literal['attachment', 'program-create', 'program-edit', 'profile', 'blob', 'crm-proof']
+Purpose = Literal['attachment', 'program-create', 'program-edit', 'profile', 'blob']
 RULES = {
     'attachment': ('update:training-programs', 'private', 100 * 1024 * 1024),
     'program-create': ('create:training-programs', 'public', 10 * 1024 * 1024),
     'program-edit': ('update:training-programs', 'public', 10 * 1024 * 1024),
     'profile': (None, 'public', 10 * 1024 * 1024),
     'blob': ('utils:upload_files', 'public', 100 * 1024 * 1024),
-    'crm-proof': ('admin:dashboards', 'private', 10 * 1024 * 1024),
 }
 IMAGES = {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}
 
@@ -62,8 +61,6 @@ def request_upload(body: UploadRequest, principal: Annotated[Principal, Depends(
         raise HTTPException(413, f'File must be {maximum // (1024 * 1024)} MB or smaller')
     if body.purpose in {'program-create', 'program-edit', 'profile'} and body.contentType not in IMAGES:
         raise HTTPException(422, 'Use a PNG, JPEG, WebP or GIF image')
-    if body.purpose == 'crm-proof' and body.contentType not in {'image/jpeg', 'application/pdf'}:
-        raise HTTPException(422, 'Proof of payment must be a JPG or PDF file')
     settings = get_settings()
     signing_secret = secret()
     if not settings.aws_s3_bucket or not settings.aws_region:

@@ -267,7 +267,6 @@ def remove_lms_profile(user_id):
             db.execute(text(f'DELETE FROM {table} WHERE "userId"=:id'), {'id': user_id})
         db.execute(text('DELETE FROM "TrainerProgramAssignment" WHERE "trainerId"=:id'), {'id': user_id})
         db.execute(text('DELETE FROM "TrainerBatchAssignment" WHERE "trainerId"=:id'), {'id': user_id})
-        db.execute(text('UPDATE "CRM" SET "userId"=NULL WHERE "userId"=:id'), {'id': user_id})
         db.execute(text('DELETE FROM "User" WHERE id=:id'), {'id': user_id})
 
 

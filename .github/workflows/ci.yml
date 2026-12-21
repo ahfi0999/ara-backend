@@ -2,9 +2,9 @@ name: Backend CI
 
 on:
   push:
-    branches: [dev, qa, main]
+    branches: [dev, main]
   pull_request:
-    branches: [dev, qa, main]
+    branches: [dev, main]
   workflow_dispatch:
 
 permissions:
@@ -27,10 +27,9 @@ jobs:
           SOURCE: ${{ github.event.pull_request.head.repo.full_name }}
           REPO: ${{ github.repository }}
         run: |
-          if [[ "$EVENT" == pull_request && "$BASE" == qa ]]; then
-            [[ "$HEAD" == dev && "$SOURCE" == "$REPO" ]] || { echo 'Promote dev to qa using a pull request.'; exit 1; }
-          elif [[ "$EVENT" == pull_request && "$BASE" == main ]]; then
-            [[ "$HEAD" == qa && "$SOURCE" == "$REPO" ]] || { echo 'Promote qa to main using a pull request.'; exit 1; }
+          # Production (main) is released only from dev, through a pull request.
+          if [[ "$EVENT" == pull_request && "$BASE" == main ]]; then
+            [[ "$HEAD" == dev && "$SOURCE" == "$REPO" ]] || { echo 'Promote dev to main using a pull request.'; exit 1; }
           fi
   test:
     name: Backend checks
@@ -97,7 +96,7 @@ jobs:
   deploy-nonprod:
     name: Deploy ${{ github.ref_name }} Lambda
     needs: [promotion, test]
-    if: (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/qa') && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -105,7 +104,7 @@ jobs:
       id-token: write
     env:
       LAMBDA_FUNCTION: fiona-backend-${{ github.ref_name }}
-      LAMBDA_URL: ${{ github.ref_name == 'qa' && 'https://k22uaq4i4iikhvsh3moijti5ym0lsjrm.lambda-url.ap-south-1.on.aws' || 'https://rb3p4gnjsd7rmwjrwau55w37ue0hzeod.lambda-url.ap-south-1.on.aws' }}
+      LAMBDA_URL: https://rb3p4gnjsd7rmwjrwau55w37ue0hzeod.lambda-url.ap-south-1.on.aws
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

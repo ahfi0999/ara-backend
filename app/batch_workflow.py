@@ -87,6 +87,33 @@ def attendance_overview(principal: Admin):
                                        for row in rows]}
 
 
+class TraineeEmail(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    email: str = Field(min_length=3, max_length=254)
+
+
+@router.post('/attendance/trainee')
+def trainee_attendance(body: TraineeEmail, principal: Admin):
+    """One trainee's marked attendance across all their batches, found by email."""
+    empty = {'matched': False, 'counts': {}, 'percentage': None}
+    with lms_connection() as db:
+        if not db.execute('SELECT to_regclass(\'"BatchAttendance"\') AS name').fetchone()['name']:
+            return empty
+        user = db.execute('SELECT id FROM "User" WHERE lower(email)=lower(%s) LIMIT 1', (body.email,)).fetchone()
+        if not user:
+            return empty
+        counts = db.execute('''SELECT
+              count(*) FILTER (WHERE a.status='PRESENT') AS present,
+              count(*) FILTER (WHERE a.status='LATE') AS late,
+              count(*) FILTER (WHERE a.status='ABSENT') AS absent,
+              count(*) FILTER (WHERE a.status='EXCUSED') AS excused
+            FROM "BatchAttendance" a JOIN "ZoomSession" s ON s.id=a."sessionId"
+            WHERE a."userId"=%s AND s."scheduledStart"<=%s''', (user['id'], utc_now())).fetchone()
+    counts = {key: int(counts[key] or 0) for key in ('present', 'late', 'absent', 'excused')}
+    return {'matched': True, 'counts': counts,
+            'percentage': attendance_rate(counts['present'] + counts['late'], counts['absent'])}
+
+
 @router.get('/attendance/{batch_id}')
 def batch_attendance(batch_id: int, principal: Admin):
     """Each trainee in the batch (except cancelled enrollments) with their counts and rate."""
