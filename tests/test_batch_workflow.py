@@ -19,8 +19,27 @@ def test_staff_permission_required():
     client = TestClient(app)
     assert client.get(BASE).status_code == 401
     app.dependency_overrides[authenticate] = lambda: Principal(subject='student',permissions={'read:my-training'})
-    for method, path in [('GET',''),('GET','/1'),('POST',''),('PUT','/1'),('POST','/1/trainees'),('PUT','/1/attendance')]:
+    for method, path in [('GET',''),('GET','/1'),('POST',''),('PUT','/1'),('POST','/1/trainees'),('PUT','/1/attendance'),
+                         ('GET','/attendance'),('GET','/attendance/1')]:
         assert client.request(method,BASE+path,json={}).status_code == 403
+
+
+def test_attendance_overview_is_not_read_as_a_batch_id(monkeypatch):
+    class Empty:
+        def execute(self, *args): return self
+        def fetchone(self): return {'name': None}
+    @contextmanager
+    def connect(): yield Empty()
+    monkeypatch.setattr(m, 'lms_connection', connect)
+    app = FastAPI(); app.include_router(m.router)
+    app.dependency_overrides[authenticate] = lambda: ADMIN
+    response = TestClient(app).get(BASE + '/attendance')
+    assert response.status_code == 200 and response.json() == {'ready': False, 'batches': []}
+
+
+def test_attendance_rate_counts_late_as_attended_and_leaves_out_excused():
+    assert m.attendance_rate(3, 1) == 75
+    assert m.attendance_rate(0, 0) is None
 
 
 def test_invalid_batch_dates():
@@ -124,3 +143,21 @@ def test_partial_import_reports_per_email(db):
     batch=create(capacity=1)
     result=m.add_trainees(batch,m.AddTrainees(emails=['one@example.com','two@example.com']),ADMIN)
     assert [r['success'] for r in result['results']]==[True,False]
+
+
+def test_attendance_summary_per_batch_and_trainee(db):
+    batch=create(capacity=3);m.add_one(batch,'one@example.com',ADMIN);m.add_one(batch,'two@example.com',ADMIN)
+    m.add_one(batch,'gone@example.com',ADMIN)
+    db.execute('UPDATE "Enrollment" e SET status=\'CANCELLED\' FROM "User" u WHERE u.id=e."userId" AND u.email=\'gone@example.com\'')
+    db.execute('''INSERT INTO "ZoomSession" VALUES ('s1',%s,'One',now()-interval '2 days',60,'trainer'),
+        ('s2',%s,'Two',now()-interval '1 day',60,'trainer'),('s3',%s,'Later',now()+interval '1 day',60,'trainer')''',(batch,batch,batch))
+    m.mark_attendance(batch,m.AttendanceInput(sessionId='s1',marks=[dict(email='one@example.com',status='PRESENT'),
+        dict(email='two@example.com',status='LATE')]),ADMIN)
+    m.mark_attendance(batch,m.AttendanceInput(sessionId='s2',marks=[dict(email='one@example.com',status='ABSENT'),
+        dict(email='two@example.com',status='EXCUSED')]),ADMIN)
+    overview=m.attendance_overview(ADMIN)['batches']
+    assert [(b['id'],b['held'],b['marked'],b['attended'],b['absent'],b['rate']) for b in overview]==[(batch,2,2,2,1,67)]
+    detail=m.batch_attendance(batch,ADMIN)
+    assert (detail['held'],detail['marked'])==(2,2)
+    assert [(t['email'],t['present'],t['late'],t['absent'],t['excused'],t['rate']) for t in detail['trainees']]==[
+        ('one@example.com',1,0,1,0,50),('two@example.com',0,1,0,1,100)]
