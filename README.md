@@ -157,13 +157,13 @@ and production S3 object prefixes. CloudWatch logs retain 14 days.
 The current database connection uses the existing public RDS endpoint; no VPC,
 NAT Gateway or database network-rule changes were made for this deployment.
 
-The websites run on AWS Lambda: https://learn-dev.arasolutions.in (Dev),
-https://learn-qa.arasolutions.in (QA) and https://learn.arasolutions.in (production). File uploads
+The websites run on AWS Lambda: https://learn-dev.arasolutions.in (Dev) and
+https://learn.arasolutions.in (production). File uploads
 use authorized direct-to-S3 POSTs followed by backend verification; file bytes
 do not pass through Lambda's buffered request body.
 
-Promote changes with pull requests: `dev` -> `qa` -> `main`. Backend CI deploys the Dev
-and QA Lambdas after checks pass. On main, Backend CI runs tests and the container smoke
+Promote changes with a pull request from `dev` to `main`. Backend CI deploys the Dev
+Lambda after checks pass. On main, Backend CI runs tests and the container smoke
 check, packages that commit, and deploys Lambda using short-lived GitHub OIDC
 credentials. The AWS role trusts only this repository's main branch and permits
 code updates on `fiona-backend-prod` only. No AWS access keys are stored in GitHub.
@@ -195,7 +195,7 @@ python scripts/migrate_lead_conversion.py
 python scripts/migrate_lead_conversion.py --apply --database fionalms_dev
 ```
 
-Use the exact target database for QA/production; the script refuses a mismatch.
+Use the exact target database for production; the script refuses a mismatch.
 Only Dev was migrated during local implementation. CI does not migrate databases.
 
 Conversion requires an email, available LMS course, running/upcoming batch with
@@ -260,7 +260,7 @@ Set `LEAD_PUBLIC_BASE_URL` to the public HTTPS **FastAPI origin**, without the
 `/api/lead-management` path. Register new Meta/Interakt callbacks directly on FastAPI;
 these new webhook paths are not exposed through the legacy Next.js CRM proxy. For
 local tests use a public HTTPS tunnel; localhost itself is unreachable to providers.
-Keep dev, QA and production provider configuration separate.
+Keep dev and production provider configuration separate.
 
 The Connections dialog provides source-specific setup steps, callback copying,
 a server-only website example and Gmail sign-in. `GET /api/lms/leads/integrations/setup/{provider}`
@@ -281,7 +281,7 @@ Before deploying this feature, apply `scripts/migrate_lead_connections.py --appl
 a Fernet key in the server's secret storage. Keep this key stable and back it up;
 changing it without re-encryption makes saved credentials unreadable. It must not
 be exposed to the frontend or committed. The development migration/key are prepared
-locally; QA/production need their own migration and key.
+locally; production needs its own migration and key.
 
 Gmail save derives the callback URL from `LEAD_MANAGEMENT_WEB_APP_URL`, generates
 an OAuth state secret if absent, and enables new-sender import. The administrator
@@ -298,7 +298,7 @@ provider registrations and live message delivery have not been verified.
 
 Apply the additive migration before running this feature in a new environment:
 `python scripts/migrate_learning_playback.py --apply --database <approved-database>`.
-Development target `fionalms_dev` has been migrated locally. No QA/production migration
+Development target `fionalms_dev` has been migrated locally. No production migration
 or deployment is implied.
 
 The authenticated learner API under `/api/lms/trainee/lessons/{topicId}/playback`
