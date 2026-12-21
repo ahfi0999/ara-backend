@@ -35,6 +35,7 @@ from .crm_onboarding import router as crm_onboarding_router
 from .crm_views import router as crm_views_router
 from .zoom_api import router as zoom_router
 from .zoom_webhook import router as zoom_webhook_router
+from .zoom_attendance import router as zoom_attendance_router
 from .ai_helper import router as ai_helper_router
 from .lead_management.identity import router as lead_identity_router
 from .lead_management.people import router as lead_people_router
@@ -166,6 +167,7 @@ app.include_router(crm_onboarding_router)
 app.include_router(crm_views_router)
 app.include_router(zoom_router)
 app.include_router(zoom_webhook_router)
+app.include_router(zoom_attendance_router)
 app.include_router(ai_helper_router)
 app.include_router(lead_identity_router)
 app.include_router(lead_people_router)
