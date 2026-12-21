@@ -77,7 +77,12 @@ def status(principal: Admin):
     except HTTPException as error:
         return {'connected': False, 'editable': editable, 'domains': domains, 'error': error.detail, 'source': source}
     return {'connected': True, 'editable': editable, 'source': source, 'domains': domains,
-            'folderLayout': '<Zoom account> / <meeting topic> · <meeting ID>', **info}
+            'folderLayout': _root_prefix() + '<Zoom account> / <meeting topic> · <meeting ID>', **info}
+
+
+def _root_prefix() -> str:
+    root = get_settings().vimeo_root_folder.strip()
+    return f'{root} / ' if root else ''
 
 
 class VimeoInput(BaseModel):

@@ -1,11 +1,12 @@
-"""Class recordings: Zoom cloud recording -> Vimeo -> the batch's trainees, automatically.
+"""Class recordings: Zoom cloud recording -> Vimeo, automatically.
 
 Every few minutes (or on "Check now") each connected Zoom account is asked for new cloud
-recordings. Each new class is matched to its batch through the ZoomSession meeting ID and
-start time, and Vimeo is asked to *pull* the MP4 straight from Zoom (nothing passes through
-this server). Once Vimeo has finished processing, the recording becomes visible to trainees
-with current access to that batch. Recordings without a matching session wait for an admin
-to pick the batch. Zoom accounts can be added and removed freely; Vimeo copies stay.
+recordings, and Vimeo is asked to *pull* every new MP4 straight from Zoom (nothing passes
+through this server) into the Zoom account's folder. Admins then put a recording into a
+course lesson from the lesson's "Add link" picker. A recording whose meeting was added as a
+class of a batch (ZoomSession meeting ID and start time) is also shown to that batch's
+trainees once Vimeo has finished processing. "Not a class" sets a recording aside. Zoom
+accounts can be added and removed freely; Vimeo copies stay.
 """
 import asyncio
 import hmac
@@ -107,8 +108,10 @@ def reconcile_vimeo(summary: dict):
 
 
 # ---------- Vimeo folders ----------
-# <Zoom account> / <meeting topic> · <meeting ID>   (each Zoom account is a top-level folder)
-# Every recording of a recurring meeting (same Zoom meeting ID) lands in the same folder.
+# [<root folder> /] <Zoom account> / <meeting topic> · <meeting ID>
+# Each Zoom account is a top-level folder, or sits under VIMEO_ROOT_FOLDER when that is set
+# (a test environment sharing the Vimeo account). Every recording of a recurring meeting
+# (same Zoom meeting ID) lands in the same folder.
 _folders: dict[tuple, str] = {}
 
 
@@ -145,14 +148,16 @@ def ensure_folder(name: str, parent_uri: str | None = None, match=None) -> str:
 
 def file_video(video_uri: str, account_label: str, meeting_id: str, topic: str) -> str:
     """Move a video into its account and meeting folder. Returns the folder path."""
-    account = ensure_folder((account_label or 'Zoom account')[:100])
+    root_name = get_settings().vimeo_root_folder.strip()[:100]
+    root = ensure_folder(root_name) if root_name else None
+    account = ensure_folder((account_label or 'Zoom account')[:100], root)
     suffix = f' · {meeting_id}'
     def same_meeting(name):  # the meeting ID decides; the topic may change between sessions
         return name.endswith(suffix)
     same_meeting.__name__ = f'meeting-{meeting_id}'
     meeting = ensure_folder(f'{(topic or "Live class")[:100]}{suffix}', account, match=same_meeting)
     vimeo('PUT', f"{meeting}/videos/{video_uri.rsplit('/', 1)[-1]}")
-    return f'{account_label} / {topic}{suffix}'
+    return f"{root_name + ' / ' if root_name else ''}{account_label} / {topic}{suffix}"
 
 
 def organize_all() -> dict:
@@ -277,17 +282,17 @@ def _sync(limit: int | None) -> dict:
             topic = (meeting.get('topic') or 'Live class')[:200]
             with lms_connection() as db:
                 session = match_session(db, str(meeting.get('id')), started) or match_by_code(db, topic)
-                # Only recordings of a meeting added as a class are copied automatically. Anything
-                # else (internal reviews, other calls) waits for an admin to pick a batch or set it aside.
+                # Every recording is copied to Vimeo. A meeting added as a class also gets its batch,
+                # so that batch's trainees see it; anything else is added to lessons by an admin.
                 db.execute('''INSERT INTO "ClassRecording" (id,"zoomAccountId","meetingUuid","meetingId",topic,
                       "recordedAt","durationMinutes","sessionId","trainingBatchId",status)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'WAITING') ON CONFLICT ("meetingUuid") DO NOTHING''',
                     (uuid4().hex, account['id'], meeting['uuid'], str(meeting.get('id')), topic, started,
                      meeting.get('duration'), session['id'] if session else None,
                      session['trainingBatchId'] if session else None))
-                # Claim atomically: copy when it has a batch (waiting, or a failed copy to retry).
+                # Claim atomically: a new recording, or a failed copy to retry. "Not a class" stays out.
                 claimed = db.execute('''UPDATE "ClassRecording" SET status='UPLOADING',error=NULL,"updatedAt"=now()
-                    WHERE "meetingUuid"=%s AND "trainingBatchId" IS NOT NULL AND "vimeoUri" IS NULL
+                    WHERE "meetingUuid"=%s AND "vimeoUri" IS NULL
                       AND status IN ('WAITING','FAILED') RETURNING id''', (meeting['uuid'],)).fetchone()
             if not claimed:
                 continue
@@ -366,7 +371,7 @@ def admin_recordings(principal: Admin):
     with lms_connection() as db:
         if not table_ready(db):
             return {'available': False, 'vimeoReady': _vimeo_ready(), 'items': []}
-        items = db.execute(f'SELECT {_FIELDS} {_JOINS} ORDER BY r."recordedAt" DESC LIMIT 200').fetchall()
+        items = db.execute(f'SELECT {_FIELDS},r."zoomAccountId" {_JOINS} ORDER BY r."recordedAt" DESC LIMIT 500').fetchall()
     return {'available': True, 'vimeoReady': _vimeo_ready(), 'items': items}
 
 
@@ -415,6 +420,7 @@ def admin_update(recording_id: str, body: RecordingUpdate, principal: Admin, bac
         if body.notAClass is False and row['status'] == 'IGNORED':
             db.execute('''UPDATE "ClassRecording" SET status=CASE WHEN "vimeoUri" IS NULL THEN 'WAITING' ELSE 'READY' END,
                 "updatedAt"=now() WHERE id=%s''', (recording_id,))
+            copy = row['vimeoUri'] is None  # never copied while set aside: copy it now
         if body.trainingBatchId is not None:
             if not db.execute('SELECT 1 FROM "TrainingBatch" WHERE id=%s', (body.trainingBatchId,)).fetchone():
                 raise HTTPException(404, 'Batch not found')
@@ -433,7 +439,7 @@ def _quiet_sync():
     try:
         sync_recordings()
     except Exception as error:
-        log.warning('Recording copy after batch choice failed: %s', getattr(error, 'detail', type(error).__name__))
+        log.warning('Recording copy after an admin change failed: %s', getattr(error, 'detail', type(error).__name__))
 
 
 @router.get('/trainer/recordings')
@@ -483,16 +489,26 @@ def learner_recording(recording_id: str, principal: Learner):
 
 @router.get('/training-programs/{program_id}/lesson-recordings')
 def lesson_recordings(program_id: int, principal: Annotated[Principal, Depends(authenticate)]):
-    """Ready class recordings an editor can put into a lesson of this course.
+    """Class recordings an editor can put into a lesson of this course.
 
-    Only recordings already shared with one of this course's batches (grouped by batch in the UI).
-    Admins and the course's assigned trainers only (same rule as editing the course).
+    Admins: every recording from every Zoom account (except "Not a class" and ones deleted in
+    Vimeo), still-copying ones included so the picker can say "ready in a few minutes"; the UI
+    narrows them by Zoom account, then date. Assigned trainers: only ready recordings already
+    shared with one of this course's batches (same rule as editing the course).
     """
     from .trainer_scope import course_editor
     with lms_connection() as db:
-        course_editor(db, principal, program_id)
+        role = course_editor(db, principal, program_id)
         if not table_ready(db):
             return {'items': []}
+        if role == 'admin':
+            items = db.execute(f'''SELECT {_FIELDS},r."zoomAccountId" {_JOINS} WHERE r.status<>'IGNORED'
+                AND r.error IS DISTINCT FROM 'Deleted in Vimeo'
+                ORDER BY r."recordedAt" DESC LIMIT 1000''').fetchall()
+            return {'items': [{k: item[k] for k in ('id', 'topic', 'recordedAt', 'durationMinutes', 'batchName',
+                                                     'status', 'zoomAccountId', 'zoomAccount')}
+                               | {'playerUrl': item['playerUrl'] if item['status'] == 'READY' else None}
+                               for item in items]}
         items = db.execute(f'''SELECT {_FIELDS} {_JOINS} WHERE r.status='READY' AND r."playerUrl" IS NOT NULL
             AND b."trainingProgramId"=%s
             ORDER BY b.name, r."recordedAt" DESC LIMIT 500''', (program_id,)).fetchall()
