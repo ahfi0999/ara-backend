@@ -54,6 +54,66 @@ def index(principal: Admin):
     return dict(batches=batches, courses=courses, trainers=trainers)
 
 
+def attendance_rate(attended, absent):
+    """Late counts as attended; excused classes are left out."""
+    return round(100 * attended / (attended + absent)) if attended + absent else None
+
+
+def utc_now():
+    # ZoomSession stores UTC without a zone.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# Declared before '/{batch_id}' so '/attendance' is not read as a batch id.
+@router.get('/attendance')
+def attendance_overview(principal: Admin):
+    """Every batch that has held classes: how many, how many are marked, and the attendance rate."""
+    with lms_connection() as db:
+        if not db.execute('SELECT to_regclass(\'"BatchAttendance"\') AS name').fetchone()['name']:
+            return {'ready': False, 'batches': []}
+        rows = db.execute('''WITH held AS (
+              SELECT id,"trainingBatchId" AS batch,"scheduledStart" FROM "ZoomSession"
+              WHERE "trainingBatchId" IS NOT NULL AND "scheduledStart"<=%s)
+            SELECT b.id,b.name,b.status::text AS status,p.title AS "courseTitle",
+              count(DISTINCT h.id) AS held,
+              count(DISTINCT a."sessionId") AS marked,
+              max(h."scheduledStart") AS "lastClass",
+              count(a.status) FILTER (WHERE a.status IN ('PRESENT','LATE')) AS attended,
+              count(a.status) FILTER (WHERE a.status='ABSENT') AS absent
+            FROM "TrainingBatch" b JOIN "TrainingProgram" p ON p.id=b."trainingProgramId"
+            JOIN held h ON h.batch=b.id LEFT JOIN "BatchAttendance" a ON a."sessionId"=h.id
+            GROUP BY b.id,p.title ORDER BY max(h."scheduledStart") DESC,b.id DESC''', (utc_now(),)).fetchall()
+    return {'ready': True, 'batches': [{**row, 'rate': attendance_rate(row['attended'], row['absent'])}
+                                       for row in rows]}
+
+
+@router.get('/attendance/{batch_id}')
+def batch_attendance(batch_id: int, principal: Admin):
+    """Each trainee in the batch (except cancelled enrollments) with their counts and rate."""
+    with lms_connection() as db:
+        row = batch_row(db, batch_id)
+        batch = {'id': row['id'], 'name': row['name'], 'courseTitle': row['courseTitle']}
+        if not db.execute('SELECT to_regclass(\'"BatchAttendance"\') AS name').fetchone()['name']:
+            return {'ready': False, 'batch': batch, 'held': 0, 'marked': 0, 'trainees': []}
+        sessions = db.execute('''SELECT count(*) AS held,
+              count(*) FILTER (WHERE EXISTS (SELECT 1 FROM "BatchAttendance" a WHERE a."sessionId"=s.id)) AS marked
+            FROM "ZoomSession" s WHERE s."trainingBatchId"=%s AND s."scheduledStart"<=%s''',
+            (batch_id, utc_now())).fetchone()
+        rows = db.execute('''SELECT u.id,u.name,u.email,u."traineeId",e.status::text AS enrollment,
+              count(a.status) FILTER (WHERE a.status='PRESENT') AS present,
+              count(a.status) FILTER (WHERE a.status='LATE') AS late,
+              count(a.status) FILTER (WHERE a.status='ABSENT') AS absent,
+              count(a.status) FILTER (WHERE a.status='EXCUSED') AS excused
+            FROM "Enrollment" e JOIN "User" u ON u.id=e."userId"
+            LEFT JOIN "BatchAttendance" a ON a."userId"=u.id
+              AND a."sessionId" IN (SELECT id FROM "ZoomSession" WHERE "trainingBatchId"=%s)
+            WHERE e."trainingBatchId"=%s AND e.status::text<>'CANCELLED'
+            GROUP BY u.id,e.status ORDER BY u.name,u.email''', (batch_id, batch_id)).fetchall()
+    return {'ready': True, 'batch': batch, 'held': sessions['held'], 'marked': sessions['marked'],
+            'trainees': [{**row, 'rate': attendance_rate(row['present'] + row['late'], row['absent'])}
+                         for row in rows]}
+
+
 @router.get('/{batch_id}')
 def detail(batch_id: int, principal: Admin):
     with lms_connection() as db:
