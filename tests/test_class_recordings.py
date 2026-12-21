@@ -186,8 +186,73 @@ def test_lesson_picker_gives_admins_every_account_and_trainers_their_batches(mon
     assert items[0]['zoomAccount'] == 'Fiona Solutions' and items[0]['status'] == 'UPLOADING'
     assert items[0]['playerUrl'] is None  # not playable until Vimeo has finished
     admin_sql = log[-1][0]
-    assert "r.status<>'IGNORED'" in admin_sql and 'b."trainingProgramId"=%s' not in admin_sql
+    assert "r.status NOT IN ('IGNORED','DELETED')" in admin_sql and 'b."trainingProgramId"=%s' not in admin_sql
     monkeypatch.setattr(trainer_scope, 'course_editor', lambda db, p, pid: 'trainer')
     m.lesson_recordings(7, principal)
     trainer_sql, params = log[-1]
     assert "r.status='READY'" in trainer_sql and 'b."trainingProgramId"=%s' in trainer_sql and params == (7,)
+
+
+def _delete_setup(monkeypatch, row, vimeo_status=204):
+    log, calls = [], []
+    monkeypatch.setattr(m, 'lms_connection', _fake_db({'WHERE r.id=%s': [row]}, log))
+    monkeypatch.setattr(m, 'vimeo_token', lambda: 'token')
+
+    class Response:
+        status_code = vimeo_status
+    monkeypatch.setattr(m.httpx, 'delete', lambda url, **k: calls.append(url) or Response())
+    return log, calls
+
+
+def _row(**changes):
+    return {'id': 'r1', 'status': 'READY', 'vimeoUri': '/videos/55', 'trainingBatchId': None, 'hidden': False,
+            'usedIn': [], **changes}
+
+
+ADMIN = Principal(subject='a', permissions=frozenset(['admin:dashboards']))
+
+
+def test_delete_refuses_a_recording_a_lesson_uses(monkeypatch):
+    log, calls = _delete_setup(monkeypatch, _row(usedIn=[
+        {'courseId': 1, 'course': 'ServiceNow', 'module': 'Unit1', 'topic': 'Intro'}]))
+    with pytest.raises(HTTPException) as error:
+        m.admin_delete('r1', ADMIN)
+    assert error.value.status_code == 409 and 'ServiceNow › Unit1 › Intro' in error.value.detail
+    assert not calls and not any("status='DELETED'" in sql for sql, _ in log)
+
+
+def test_delete_refuses_a_recording_its_batch_can_watch(monkeypatch):
+    _, calls = _delete_setup(monkeypatch, _row(trainingBatchId=4))
+    with pytest.raises(HTTPException) as error:
+        m.admin_delete('r1', ADMIN)
+    assert error.value.status_code == 409 and not calls
+
+
+def test_delete_removes_the_vimeo_copy_and_keeps_the_row(monkeypatch):
+    log, calls = _delete_setup(monkeypatch, _row())
+    assert m.admin_delete('r1', ADMIN) == {'message': 'Recording deleted'}
+    assert calls == [m.VIMEO + '/videos/55']
+    assert any("status='DELETED'" in sql for sql, _ in log)  # kept, so the next check never copies it again
+
+
+def test_delete_explains_a_token_without_the_delete_permission(monkeypatch):
+    log, _ = _delete_setup(monkeypatch, _row(), vimeo_status=403)
+    with pytest.raises(HTTPException) as error:
+        m.admin_delete('r1', ADMIN)
+    assert error.value.status_code == 403 and 'Delete' in error.value.detail
+    assert not any("status='DELETED'" in sql for sql, _ in log)
+
+
+def test_delete_treats_a_video_already_gone_from_vimeo_as_deleted(monkeypatch):
+    log, _ = _delete_setup(monkeypatch, _row(), vimeo_status=404)
+    m.admin_delete('r1', ADMIN)
+    assert any("status='DELETED'" in sql for sql, _ in log)
+
+
+def test_learners_cannot_delete_recordings():
+    app.dependency_overrides[authenticate] = lambda: Principal(subject='t', permissions=frozenset(['read:my-training']))
+    try:
+        with TestClient(app) as client:
+            assert client.delete('/api/lms/zoom/recordings/r1').status_code == 403
+    finally:
+        app.dependency_overrides.clear()

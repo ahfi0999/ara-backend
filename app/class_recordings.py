@@ -165,7 +165,7 @@ def organize_all() -> dict:
     done, errors = 0, []
     with lms_connection() as db:
         rows = db.execute('''SELECT r."vimeoUri",r."meetingId",r.topic,a.label FROM "ClassRecording" r
-            JOIN "ZoomAccount" a ON a.id=r."zoomAccountId" WHERE r."vimeoUri" IS NOT NULL''').fetchall()
+            JOIN "ZoomAccount" a ON a.id=r."zoomAccountId" WHERE r."vimeoUri" IS NOT NULL AND r.status<>'DELETED' ''').fetchall()
     for row in rows:
         try:
             file_video(row['vimeoUri'], row['label'], row['meetingId'], row['topic'])
@@ -366,12 +366,23 @@ def _vimeo_ready() -> bool:
     return bool(vimeo_config()[0])
 
 
+# Course lessons whose video link points at this recording's Vimeo video (matched on the video
+# number, so pasted vimeo.com/<id> links count as well as the player links the picker fills in).
+_LESSON_USES = '''LEFT JOIN LATERAL (
+    SELECT coalesce(json_agg(json_build_object('courseId',p.id,'course',p.title,'module',m.title,'topic',t.title)
+             ORDER BY p.title,m.title,t.title),'[]'::json) AS "usedIn"
+    FROM "Topic" t JOIN "Module" m ON m.id=t."modulesId" JOIN "TrainingProgram" p ON p.id=m."trainingProgramId"
+    WHERE r."vimeoUri" IS NOT NULL AND t."videoLink" ILIKE '%%vimeo%%'
+      AND t."videoLink" ~ ('(^|[^0-9])' || split_part(r."vimeoUri",'/',3) || '([^0-9]|$)')) u ON true'''
+
+
 @router.get('/zoom/recordings')
 def admin_recordings(principal: Admin):
     with lms_connection() as db:
         if not table_ready(db):
             return {'available': False, 'vimeoReady': _vimeo_ready(), 'items': []}
-        items = db.execute(f'SELECT {_FIELDS},r."zoomAccountId" {_JOINS} ORDER BY r."recordedAt" DESC LIMIT 500').fetchall()
+        items = db.execute(f'''SELECT {_FIELDS},r."zoomAccountId",u."usedIn" {_JOINS} {_LESSON_USES}
+            WHERE r.status<>'DELETED' ORDER BY r."recordedAt" DESC LIMIT 500''').fetchall()
     return {'available': True, 'vimeoReady': _vimeo_ready(), 'items': items}
 
 
@@ -433,6 +444,41 @@ def admin_update(recording_id: str, body: RecordingUpdate, principal: Admin, bac
     if copy:
         background.add_task(_quiet_sync)  # start the Vimeo copy now instead of at the next check
     return {'message': 'Recording updated'}
+
+
+@router.delete('/zoom/recordings/{recording_id}')
+def admin_delete(recording_id: str, principal: Admin):
+    """Delete a recording's Vimeo copy (it goes to Vimeo's trash for 30 days) to free space.
+
+    Refused while a course lesson links to it or a batch can watch it, so nothing in use breaks.
+    The row stays as DELETED so the next Zoom check does not copy it again.
+    """
+    with lms_connection() as db:
+        row = db.execute(f'''SELECT r.id,r.status,r."vimeoUri",r."trainingBatchId",r.hidden,u."usedIn"
+            FROM "ClassRecording" r {_LESSON_USES} WHERE r.id=%s''', (recording_id,)).fetchone()
+        if not row or row['status'] == 'DELETED':
+            raise HTTPException(404, 'Recording not found')
+        if row['usedIn']:
+            first = row['usedIn'][0]
+            more = len(row['usedIn']) - 1
+            raise HTTPException(409, f"Used in {first['course']} › {first['module']} › {first['topic']}"
+                                     f"{f' and {more} more' if more else ''}. Remove it from the lesson first.")
+        if row['trainingBatchId'] and not row['hidden'] and row['status'] == 'READY':
+            raise HTTPException(409, 'Its batch can still watch it. Turn off "Visible to batch" first.')
+        if row['status'] in ('UPLOADING', 'PROCESSING'):
+            raise HTTPException(409, 'Still copying to Vimeo. Delete it once it is ready.')
+    if row['vimeoUri']:
+        response = httpx.delete(VIMEO + row['vimeoUri'], timeout=30, follow_redirects=False, headers={
+            'Authorization': 'bearer ' + vimeo_token(), 'Accept': 'application/vnd.vimeo.*+json;version=3.4'})
+        if response.status_code in (401, 403):
+            raise HTTPException(403, 'The Vimeo token cannot delete videos. Create a Vimeo token with the '
+                                     '"Delete" permission and paste it in Setup → Vimeo.')
+        if response.status_code >= 400 and response.status_code != 404:  # 404: already gone from Vimeo
+            raise HTTPException(502, f'Vimeo could not delete it ({response.status_code}). Please try again.')
+    with lms_connection() as db:
+        db.execute('''UPDATE "ClassRecording" SET status='DELETED',hidden=true,error=NULL,"updatedAt"=now()
+            WHERE id=%s''', (recording_id,))
+    return {'message': 'Recording deleted'}
 
 
 def _quiet_sync():
@@ -502,7 +548,7 @@ def lesson_recordings(program_id: int, principal: Annotated[Principal, Depends(a
         if not table_ready(db):
             return {'items': []}
         if role == 'admin':
-            items = db.execute(f'''SELECT {_FIELDS},r."zoomAccountId" {_JOINS} WHERE r.status<>'IGNORED'
+            items = db.execute(f'''SELECT {_FIELDS},r."zoomAccountId" {_JOINS} WHERE r.status NOT IN ('IGNORED','DELETED')
                 AND r.error IS DISTINCT FROM 'Deleted in Vimeo'
                 ORDER BY r."recordedAt" DESC LIMIT 1000''').fetchall()
             return {'items': [{k: item[k] for k in ('id', 'topic', 'recordedAt', 'durationMinutes', 'batchName',

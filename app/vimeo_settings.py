@@ -159,13 +159,13 @@ def library(principal: Admin):
               array_remove(array_agg(DISTINCT b.name),NULL) AS batches
             FROM "ClassRecording" r JOIN "ZoomAccount" a ON a.id=r."zoomAccountId"
             LEFT JOIN "TrainingBatch" b ON b.id=r."trainingBatchId"
-            WHERE r."vimeoUri" IS NOT NULL AND r.error IS DISTINCT FROM 'Deleted in Vimeo'
+            WHERE r."vimeoUri" IS NOT NULL AND r.error IS DISTINCT FROM 'Deleted in Vimeo' AND r.status<>'DELETED'
             GROUP BY a.label, r."meetingId" ORDER BY a.label, max(r."recordedAt") DESC''').fetchall()
         recent = db.execute('''SELECT r.id,r.topic,r."recordedAt",r."durationMinutes",r.status,r.error,r."vimeoUri",r."playerUrl",
               b.name AS "batchName",a.label AS account
             FROM "ClassRecording" r LEFT JOIN "TrainingBatch" b ON b.id=r."trainingBatchId"
             LEFT JOIN "ZoomAccount" a ON a.id=r."zoomAccountId"
-            WHERE r."vimeoUri" IS NOT NULL AND r.status<>'IGNORED'
+            WHERE r."vimeoUri" IS NOT NULL AND r.status NOT IN ('IGNORED','DELETED')
             ORDER BY r."recordedAt" DESC LIMIT 8''').fetchall()
     out['totals'] = dict(totals)
     accounts: dict[str, dict] = {}
