@@ -7,7 +7,6 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from app import admin_activity, assignment_warnings, trainer_admin, user_admin
 from app.auth import Principal, authenticate
-from app.lead_management import summary
 from app.main import app
 
 
@@ -42,9 +41,7 @@ def test_assignment_preview_rejects_invalid_input(data):
 def test_new_routes_require_administrator():
     paths = [('GET', '/api/lms/admin/user-activity?userId=u'),
         ('GET', '/api/lms/admin/dashboard-alerts'),
-        ('POST', '/api/lms/admin/assignment-warnings'),
-        ('GET', '/api/lead-management/lms-attendance?email=a@example.test'),
-        ('GET', '/api/lead-management/dashboard-alerts')]
+        ('POST', '/api/lms/admin/assignment-warnings')]
     with TestClient(app) as client:
         for method, path in paths:
             assert client.request(method, path).status_code == 401
@@ -102,34 +99,3 @@ def test_activity_paginates_without_exposing_other_users(monkeypatch):
     assert len(result['items']) == 30 and result['nextCursor'] == 21
     assert calls[0][1] == ('target', 51, 51)
     assert 'a."userId"=%s' in calls[0][0]
-
-
-@pytest.mark.parametrize('parties,expected', [([], False), ([{'id': 'p'}], True)])
-def test_attendance_uses_unique_tenant_scoped_match_and_marked_denominator(monkeypatch, parties, expected):
-    calls = []
-    @contextmanager
-    def session(tenant):
-        assert tenant == 'tenant-one'
-        def execute(sql, params):
-            calls.append((str(sql), dict(params)))
-            return SimpleNamespace(mappings=lambda: SimpleNamespace(
-                all=lambda: parties, one=lambda: dict(present=2, late=1, absent=1, excused=2)))
-        yield SimpleNamespace(execute=execute)
-    monkeypatch.setattr(summary, 'tenant_session', session)
-    result = summary.lms_attendance(SimpleNamespace(tenant_id='tenant-one'), ' Test@example.test ')
-    assert result['matched'] is expected
-    assert result['percentage'] == (75 if expected else None)
-    assert all(params['tenant'] == 'tenant-one' for _, params in calls)
-    if expected:
-        assert "s.status='delivered'" in calls[-1][0]
-
-
-def test_duplicate_attendance_match_fails_closed(monkeypatch):
-    @contextmanager
-    def session(tenant):
-        yield SimpleNamespace(execute=lambda *args: SimpleNamespace(mappings=lambda:
-            SimpleNamespace(all=lambda: [{'id': 'a'}, {'id': 'b'}])))
-    monkeypatch.setattr(summary, 'tenant_session', session)
-    with pytest.raises(HTTPException) as error:
-        summary.lms_attendance(SimpleNamespace(tenant_id='one'), 'test@example.test')
-    assert error.value.status_code == 409

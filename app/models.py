@@ -1,7 +1,6 @@
 """ORM mappings to existing LMS tables, without schema creation or backfills."""
 from datetime import datetime, timezone
-from decimal import Decimal
-from sqlalchemy import Boolean, DateTime, Integer, Numeric, String, Text, func
+from sqlalchemy import Boolean, DateTime, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import ARRAY, ENUM, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -118,43 +117,6 @@ class EmailLog(Base):
     status: Mapped[str] = mapped_column(ENUM('SENT', 'FAILED', name='EmailLogStatus', create_type=False), default='SENT')
     error: Mapped[str | None] = mapped_column(Text)
     createdAt: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
-
-
-class CRM(Base):
-    __tablename__ = 'CRM'
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    userId: Mapped[str | None] = mapped_column(Text)
-    enrollmentId: Mapped[int | None] = mapped_column(Integer)
-    firstName: Mapped[str] = mapped_column(Text)
-    lastName: Mapped[str] = mapped_column(Text)
-    phoneNumber: Mapped[str] = mapped_column(Text)
-    email: Mapped[str] = mapped_column(Text)
-    totalFee: Mapped[Decimal] = mapped_column(Numeric(12,2))
-    paid: Mapped[Decimal] = mapped_column(Numeric(12,2), default=0)
-    due: Mapped[Decimal] = mapped_column(Numeric(12,2))
-    dueDate: Mapped[datetime | None] = mapped_column(DateTime)
-    proofOfPayment: Mapped[str | None] = mapped_column(Text)
-    trainingProgramId: Mapped[int] = mapped_column(Integer)
-    assignedTrainer: Mapped[str] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(ENUM('LEAD','ENROLLED','ACTIVE','COMPLETED','DROPPED', name='CRMStatus',create_type=False),default='ENROLLED')
-    followUpDate: Mapped[datetime | None] = mapped_column(DateTime)
-    followUpCompletedAt: Mapped[datetime | None] = mapped_column(DateTime)
-    followUpCompletedBy: Mapped[str | None] = mapped_column(Text)
-    notes: Mapped[str | None] = mapped_column(Text)
-    createdAt: Mapped[datetime] = mapped_column(DateTime,server_default=func.now())
-    updatedAt: Mapped[datetime] = mapped_column(DateTime,server_default=func.now(),onupdate=func.now())
-
-
-class CRMActivity(Base):
-    __tablename__ = 'CRMActivity'
-    id: Mapped[int] = mapped_column(Integer,primary_key=True)
-    crmId: Mapped[int | None] = mapped_column(Integer)
-    subjectName: Mapped[str] = mapped_column(Text)
-    type: Mapped[str] = mapped_column(Text)
-    message: Mapped[str] = mapped_column(Text)
-    actorId: Mapped[str | None] = mapped_column(Text)
-    actorEmail: Mapped[str | None] = mapped_column(Text)
-    createdAt: Mapped[datetime] = mapped_column(DateTime,server_default=func.now())
 
 
 def record(value: Base):

@@ -20,7 +20,7 @@ def test_staff_permission_required():
     assert client.get(BASE).status_code == 401
     app.dependency_overrides[authenticate] = lambda: Principal(subject='student',permissions={'read:my-training'})
     for method, path in [('GET',''),('GET','/1'),('POST',''),('PUT','/1'),('POST','/1/trainees'),('PUT','/1/attendance'),
-                         ('GET','/attendance'),('GET','/attendance/1')]:
+                         ('GET','/attendance'),('GET','/attendance/1'),('POST','/attendance/trainee')]:
         assert client.request(method,BASE+path,json={}).status_code == 403
 
 
@@ -161,3 +161,6 @@ def test_attendance_summary_per_batch_and_trainee(db):
     assert (detail['held'],detail['marked'])==(2,2)
     assert [(t['email'],t['present'],t['late'],t['absent'],t['excused'],t['rate']) for t in detail['trainees']]==[
         ('one@example.com',1,0,1,0,50),('two@example.com',0,1,0,1,100)]
+    one=m.trainee_attendance(m.TraineeEmail(email=' ONE@example.com '),ADMIN)
+    assert one=={'matched':True,'counts':{'present':1,'late':0,'absent':1,'excused':0},'percentage':50}
+    assert m.trainee_attendance(m.TraineeEmail(email='nobody@example.com'),ADMIN)['matched'] is False
