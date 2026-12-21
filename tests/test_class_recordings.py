@@ -90,3 +90,169 @@ def test_scheduled_sync_needs_the_scheduler_secret():
             response = client.get('/api/lms/cron/recordings', headers={'Authorization': 'Bearer fixture'})
             assert response.status_code == 200 and response.json()['started'] == 1 and response.json()['errors'] == 1
             sync.assert_called_once()
+
+
+def _fake_db(rows_by_marker, log):
+    """A tiny stand-in for lms_connection: each SQL statement is logged; results are picked by a marker."""
+    from contextlib import contextmanager
+
+    class Db:
+        def execute(self, sql, params=()):
+            log.append((' '.join(sql.split()), params))
+            self.sql = sql
+            return self
+
+        def _rows(self):
+            for marker, rows in rows_by_marker.items():
+                if marker in self.sql:
+                    return rows
+            return []
+
+        def fetchone(self):
+            rows = self._rows()
+            return rows[0] if rows else None
+
+        def fetchall(self):
+            return self._rows()
+
+    @contextmanager
+    def connection():
+        yield Db()
+    return connection
+
+
+def test_sync_copies_recordings_without_a_batch(monkeypatch):
+    log = []
+    monkeypatch.setattr(m, 'lms_connection', _fake_db({
+        'to_regclass': [{'n': '"ClassRecording"'}],
+        'FROM "ZoomAccount"': [{'id': 'acc1', 'label': 'Fiona Solutions'}],
+        'SET status=\'UPLOADING\'': [{'id': 'rec1'}],
+    }, log))
+    monkeypatch.setattr(m, 'vimeo_token', lambda: 'token')
+    monkeypatch.setattr(m, 'match_session', lambda *a: None)  # not added as a class of any batch
+    monkeypatch.setattr(m, 'match_by_code', lambda *a: None)
+    meeting = {'uuid': 'u1', 'id': 123, 'topic': 'Weekly review', 'start_time': '2026-12-18T14:30:00Z',
+               'duration': 84, 'recording_files': [
+                   {'file_type': 'MP4', 'recording_type': 'speaker_view', 'download_url': 'https://zoom.us/d/1',
+                    'status': 'completed'}]}
+    monkeypatch.setattr(m, 'list_recordings', lambda account_id: ([meeting], 'zoom-token'))
+    pulled, filed = [], []
+    monkeypatch.setattr(m, 'vimeo_pull', lambda link, name: pulled.append(name) or {
+        'uri': '/videos/9', 'player_embed_url': 'https://player.vimeo.com/video/9'})
+    monkeypatch.setattr(m, 'file_video', lambda *a: filed.append(a))
+    monkeypatch.setattr(m, 'reconcile_vimeo', lambda summary: None)
+    summary = m.sync_recordings()
+    assert summary['started'] == 1 and pulled == ['Weekly review · 18 Dec 2026']
+    assert filed and filed[0][1] == 'Fiona Solutions'
+    claim = next(sql for sql, _ in log if "SET status='UPLOADING'" in sql)
+    assert 'trainingBatchId' not in claim  # a batch is no longer needed to copy
+    assert "status IN ('WAITING','FAILED')" in claim  # "Not a class" (IGNORED) is never copied
+
+
+def test_file_video_nests_account_folders_under_the_root_folder(monkeypatch):
+    from app.config import Settings
+    monkeypatch.setattr(m, 'get_settings', lambda: Settings(_env_file=None, vimeo_root_folder='LMS dev'))
+    m._folders.clear()
+    made = []
+
+    def ensure(name, parent=None, match=None):
+        made.append((name, parent))
+        return f'/folders/{len(made)}'
+    monkeypatch.setattr(m, 'ensure_folder', ensure)
+    monkeypatch.setattr(m, 'vimeo', lambda *a, **k: {})
+    path = m.file_video('/videos/5', 'Fiona Solutions', '123', 'ServiceNow')
+    assert made[0] == ('LMS dev', None)
+    assert made[1] == ('Fiona Solutions', '/folders/1')
+    assert made[2][1] == '/folders/2'
+    assert path == 'LMS dev / Fiona Solutions / ServiceNow · 123'
+    monkeypatch.setattr(m, 'get_settings', lambda: Settings(_env_file=None))
+    made.clear()
+    m.file_video('/videos/5', 'Fiona Solutions', '123', 'ServiceNow')
+    assert made[0] == ('Fiona Solutions', None)  # production: account folders stay at the top
+
+
+def test_lesson_picker_gives_admins_every_account_and_trainers_their_batches(monkeypatch):
+    from app import trainer_scope
+    row = {'id': 'r1', 'topic': 'Class', 'recordedAt': '2026-12-18T14:30:00', 'durationMinutes': 84,
+           'batchName': None, 'status': 'UPLOADING', 'zoomAccountId': 'acc1', 'zoomAccount': 'Fiona Solutions',
+           'playerUrl': 'https://player.vimeo.com/video/9', 'error': None, 'hidden': False, 'batchId': None,
+           'courseId': None, 'courseTitle': None}
+    log = []
+    monkeypatch.setattr(m, 'lms_connection', _fake_db({'to_regclass': [{'n': '"ClassRecording"'}],
+                                                         'FROM "ClassRecording"': [row]}, log))
+    principal = Principal(subject='a', permissions=frozenset(['admin:dashboards']))
+    monkeypatch.setattr(trainer_scope, 'course_editor', lambda db, p, pid: 'admin')
+    items = m.lesson_recordings(7, principal)['items']
+    assert items[0]['zoomAccount'] == 'Fiona Solutions' and items[0]['status'] == 'UPLOADING'
+    assert items[0]['playerUrl'] is None  # not playable until Vimeo has finished
+    admin_sql = log[-1][0]
+    assert "r.status NOT IN ('IGNORED','DELETED')" in admin_sql and 'b."trainingProgramId"=%s' not in admin_sql
+    monkeypatch.setattr(trainer_scope, 'course_editor', lambda db, p, pid: 'trainer')
+    m.lesson_recordings(7, principal)
+    trainer_sql, params = log[-1]
+    assert "r.status='READY'" in trainer_sql and 'b."trainingProgramId"=%s' in trainer_sql and params == (7,)
+
+
+def _delete_setup(monkeypatch, row, vimeo_status=204):
+    log, calls = [], []
+    monkeypatch.setattr(m, 'lms_connection', _fake_db({'WHERE r.id=%s': [row]}, log))
+    monkeypatch.setattr(m, 'vimeo_token', lambda: 'token')
+
+    class Response:
+        status_code = vimeo_status
+    monkeypatch.setattr(m.httpx, 'delete', lambda url, **k: calls.append(url) or Response())
+    return log, calls
+
+
+def _row(**changes):
+    return {'id': 'r1', 'status': 'READY', 'vimeoUri': '/videos/55', 'trainingBatchId': None, 'hidden': False,
+            'usedIn': [], **changes}
+
+
+ADMIN = Principal(subject='a', permissions=frozenset(['admin:dashboards']))
+
+
+def test_delete_refuses_a_recording_a_lesson_uses(monkeypatch):
+    log, calls = _delete_setup(monkeypatch, _row(usedIn=[
+        {'courseId': 1, 'course': 'ServiceNow', 'module': 'Unit1', 'topic': 'Intro'}]))
+    with pytest.raises(HTTPException) as error:
+        m.admin_delete('r1', ADMIN)
+    assert error.value.status_code == 409 and 'ServiceNow › Unit1 › Intro' in error.value.detail
+    assert not calls and not any("status='DELETED'" in sql for sql, _ in log)
+
+
+def test_delete_refuses_a_recording_its_batch_can_watch(monkeypatch):
+    _, calls = _delete_setup(monkeypatch, _row(trainingBatchId=4))
+    with pytest.raises(HTTPException) as error:
+        m.admin_delete('r1', ADMIN)
+    assert error.value.status_code == 409 and not calls
+
+
+def test_delete_removes_the_vimeo_copy_and_keeps_the_row(monkeypatch):
+    log, calls = _delete_setup(monkeypatch, _row())
+    assert m.admin_delete('r1', ADMIN) == {'message': 'Recording deleted'}
+    assert calls == [m.VIMEO + '/videos/55']
+    assert any("status='DELETED'" in sql for sql, _ in log)  # kept, so the next check never copies it again
+
+
+def test_delete_explains_a_token_without_the_delete_permission(monkeypatch):
+    log, _ = _delete_setup(monkeypatch, _row(), vimeo_status=403)
+    with pytest.raises(HTTPException) as error:
+        m.admin_delete('r1', ADMIN)
+    assert error.value.status_code == 403 and 'Delete' in error.value.detail
+    assert not any("status='DELETED'" in sql for sql, _ in log)
+
+
+def test_delete_treats_a_video_already_gone_from_vimeo_as_deleted(monkeypatch):
+    log, _ = _delete_setup(monkeypatch, _row(), vimeo_status=404)
+    m.admin_delete('r1', ADMIN)
+    assert any("status='DELETED'" in sql for sql, _ in log)
+
+
+def test_learners_cannot_delete_recordings():
+    app.dependency_overrides[authenticate] = lambda: Principal(subject='t', permissions=frozenset(['read:my-training']))
+    try:
+        with TestClient(app) as client:
+            assert client.delete('/api/lms/zoom/recordings/r1').status_code == 403
+    finally:
+        app.dependency_overrides.clear()
