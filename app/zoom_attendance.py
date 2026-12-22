@@ -33,7 +33,8 @@ IST = timezone(timedelta(hours=5, minutes=30))
 WORKERS = 6
 # Below this share of the class, a person is flagged as having left early or joined late.
 LOW_SHARE = 75
-# Joining this many minutes after the class started, or leaving this long before it ended, still counts as on time.
+# Joining this many minutes after the trainer came in, or leaving this long before the trainer left, still counts
+# as on time. Without a trainer, the class's own start and end are used.
 GRACE_MINUTES = 10
 
 
@@ -243,8 +244,16 @@ def covered_minutes(spans: list[tuple[datetime, datetime]]) -> int:
     return round(total / 60)
 
 
+def alone(session: dict) -> bool:
+    """Someone opened the class link before or after the class and sat there by themselves."""
+    count = session.get('participants_count')
+    return isinstance(count, int) and count <= 1
+
+
 def group_classes(sessions: list[dict]) -> list[dict]:
-    """One row per meeting held that day; reconnects of the same meeting are one class."""
+    """One row per meeting held that day; reconnects of the same meeting are one class. A session
+    with one person alone in it does not move when the class started or ended, or everyone would
+    look late (or early) by however long that person sat there."""
     classes = {}
     for session in sessions:
         meeting_id = str(session.get('id') or '')
@@ -252,14 +261,15 @@ def group_classes(sessions: list[dict]) -> list[dict]:
             continue
         began, ended = zoom_time(session.get('start_time')), zoom_time(session.get('end_time'))
         item = classes.setdefault(meeting_id, {'meetingId': meeting_id, 'topic': session.get('topic') or 'Zoom meeting',
-            'host': session.get('user_name') or session.get('user_email') or '', 'start': began, 'end': ended or began,
-            'sessions': 0, 'uuids': []})
+            'host': session.get('user_name') or session.get('user_email') or '', 'sessions': 0, 'uuids': [], 'times': []})
         item['topic'] = session.get('topic') or item['topic']
-        item['start'] = min(item['start'], began)
-        item['end'] = max(item['end'], ended or began)
+        item['times'].append((began, ended or began, alone(session)))
         item['sessions'] += 1
         item['uuids'].append(session['uuid'])
     for item in classes.values():
+        times = item.pop('times')
+        held = [t for t in times if not t[2]] or times  # Only stray joins that day: they are all there is.
+        item['start'], item['end'] = min(t[0] for t in held), max(t[1] for t in held)
         item['minutes'] = max(1, round((item['end'] - item['start']).total_seconds() / 60))
     return sorted(classes.values(), key=lambda c: c['start'])
 
@@ -282,7 +292,8 @@ def attendance(sessions: list[dict], records: list[list], hosts_only: bool = Fal
             left = zoom_time(p.get('leave_time')) or joined + timedelta(seconds=int(p.get('duration') or 0))
             if joined:
                 rows.append((name, email, joined, max(left, joined)))
-    # Someone who joins once with their email and once without it is the same person.
+    # Someone who joins once with their email and once without it is the same person. Different
+    # names are never guessed to be one person ("anita" and "Anita Yellapu" are two rows): the admin decides.
     names_by_email = {}
     for name, email, *_ in rows:
         if email and normal_name(name):
@@ -307,12 +318,25 @@ def attendance(sessions: list[dict], records: list[list], hosts_only: bool = Fal
     return sorted(result, key=lambda p: (-p['minutes'], p['name'].lower()))
 
 
-def score(people: list[dict], held: dict) -> list[dict]:
-    """Share of the class attended, and how late each person came and how early they left."""
+def teaching(held: dict, trainer: dict | None) -> tuple[datetime, datetime]:
+    """From when the trainer came into the class to when they left it. Learners who come in early do
+    not start the class. Without a trainer, the class's own start and end."""
+    if trainer:
+        inside = [(max(zoom_time(a), held['start']), min(zoom_time(b), held['end'])) for a, b in trainer['spans']]
+        inside = [(a, b) for a, b in inside if a <= b]
+        if inside:
+            return min(a for a, _ in inside), max(b for _, b in inside)
+    return held['start'], held['end']
+
+
+def score(people: list[dict], held: dict, trainer: dict | None = None) -> list[dict]:
+    """Share of the class attended, and how late each person came after the trainer came in and how
+    long before the trainer left they went. The trainer is scored against the class itself."""
+    began, ended = teaching(held, trainer)
     for person in people:
         person['share'] = min(100, round(100 * person['minutes'] / held['minutes']))
-        late = (zoom_time(person['firstJoin']) - held['start']).total_seconds() / 60
-        early = (held['end'] - zoom_time(person['lastLeave'])).total_seconds() / 60
+        late = (zoom_time(person['firstJoin']) - began).total_seconds() / 60
+        early = (ended - zoom_time(person['lastLeave'])).total_seconds() / 60
         person['lateMinutes'] = max(0, round(late))
         person['earlyMinutes'] = max(0, round(early))
     return people
@@ -390,8 +414,8 @@ def class_report(body: ClassRequest) -> dict:
         records = list(pool.map(lambda s: participants(body.accountId, zoom, s), sessions))
     held = group_classes(sessions)[0]
     span = held['minutes']
-    people = score(attendance(sessions, records), held)
     presence = host_presence(sessions, records, held)
+    people = score(attendance(sessions, records), held, presence)
     return {'date': body.date.isoformat(), 'meetingId': body.meetingId, 'topic': held['topic'], 'host': held['host'],
         'start': iso(held['start']), 'end': iso(held['end']), 'minutes': span, 'sessions': held['sessions'],
         'graceMinutes': GRACE_MINUTES, 'hostPresence': presence,
@@ -423,10 +447,10 @@ def range_report(body: RangeRequest) -> dict:
     for day, day_sessions in sorted(by_day.items()):
         item = group_classes(day_sessions)[0]
         day_records = [records[s['uuid']] for s in day_sessions]
-        people = score(attendance(day_sessions, day_records), item)
+        presence = host_presence(day_sessions, day_records, item)
+        people = score(attendance(day_sessions, day_records), item, presence)
         held.append({'date': day.isoformat(), 'start': iso(item['start']), 'end': iso(item['end']),
-            'minutes': item['minutes'], 'host': item['host'], 'hostPresence': host_presence(day_sessions, day_records, item),
-            'people': people})
+            'minutes': item['minutes'], 'host': item['host'], 'hostPresence': presence, 'people': people})
     return {'meetingId': body.meetingId, 'topic': group_classes(sessions)[-1]['topic'], 'start': body.start.isoformat(),
         'end': body.end.isoformat(), 'classes': held}
 
@@ -570,7 +594,8 @@ def report_workbook(data: dict) -> bytes:
     title = f"{data['topic']} — {day:%d %b %Y} ({clock(data['start'])} to {clock(data['end'])} IST, {data['minutes']} min)"
     rows = [(1, [(title, TITLE)]),
             (2, [(f"{len(data['people'])} people joined, {sum(map(came_late, data['people']))} came late and "
-                  f"{sum(map(left_early, data['people']))} left early (more than {GRACE_MINUTES} min). Time in class counts "
+                  f"{sum(map(left_early, data['people']))} left early (more than {GRACE_MINUTES} min after the trainer came in or "
+                  f"before the trainer left). Time in class counts "
                   f'rejoins once; under {LOW_SHARE}% of the class is marked red.', NOTE)]),
             (3, [host_line(data['host'], data.get('hostPresence'))]),
             (4, [(h, HEAD) for h in ('Name', 'Email', 'First joined', 'Last left', 'Minutes in class', '% of class',
@@ -599,7 +624,8 @@ def range_workbook(data: dict) -> bytes:
     rows = [(1, [(f"{data['topic']} — attendance {first:%d %b %Y} to {last:%d %b %Y}", TITLE)]),
             (2, [(f'{count} {"class" if count == 1 else "classes"} held, {len(people)} people joined. Each date shows the share '
                   f'of that class the person attended (under {LOW_SHARE}% is red); "Absent" means they did not join. Late or '
-                  f'early means more than {GRACE_MINUTES} min after the start or before the end.', NOTE)]),
+                  f'early means more than {GRACE_MINUTES} min after the trainer came in or before the trainer left (the start or '
+                  f'end of the class on a day the trainer did not join).', NOTE)]),
             (4, [(h, HEAD) for h in ('Name', 'Email', 'Classes attended', 'Minutes in class', 'Average % of classes',
                                      'Times came late', 'Times left early')]
                 + [(f'{d:%a %d %b}', HEAD) for d in days])]
