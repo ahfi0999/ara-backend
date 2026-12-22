@@ -71,3 +71,19 @@ def test_own_role_lookup_ignores_other_user_query(client):
     with patch.object(user_admin, 'management_list', return_value=[]) as read:
         assert client.get('/api/lms/users/rabc?userId=someone-else').status_code == 200
         assert all(call.args[0].startswith('users/admin/') for call in read.call_args_list)
+
+
+def test_new_account_gets_the_welcome_email_with_a_set_password_link():
+    with patch.object(user_admin, 'management_write', return_value={'ticket': 'https://lms.example/set?t=1'}) as write, \
+         patch('app.mail_transport.send_system_html') as send:
+        assert user_admin.send_welcome('u1', 'Asha K', 'asha@example.com') is None
+    write.assert_called_once_with('POST', 'tickets/password-change', {'user_id': 'u1'})
+    to, subject, page = send.call_args.args
+    assert (to, subject) == ('asha@example.com', 'Welcome to ARA Solutions')
+    assert 'https://lms.example/set?t=1' in page and 'Hi Asha,' in page
+
+
+def test_new_account_is_kept_when_the_welcome_email_fails():
+    with patch.object(user_admin, 'management_write', return_value={'ticket': 'https://lms.example/set?t=1'}), \
+         patch('app.mail_transport.send_system_html', side_effect=HTTPException(503, 'Email provider did not confirm delivery')):
+        assert user_admin.send_welcome('u1', 'Asha K', 'asha@example.com') == 'Email provider did not confirm delivery'

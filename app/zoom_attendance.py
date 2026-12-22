@@ -1,7 +1,8 @@
 """Who attended a Zoom class, read from Zoom's own meeting reports.
 
 Pick a connected Zoom account and a date: `classes` lists what was held that day, and `report`
-shows who joined one of them, when, and for how long. Zoom keeps these reports only on paid
+shows who joined one of them, when, for how long, and who came late or left early; `export-range`
+downloads the same class for every day it was held in a period. Zoom keeps these reports only on paid
 plans, and the account's app needs Zoom's report scopes. Nothing is stored here; the attendance
 trainers mark by hand lives in batch_workflow.py.
 """
@@ -32,6 +33,8 @@ IST = timezone(timedelta(hours=5, minutes=30))
 WORKERS = 6
 # Below this share of the class, a person is flagged as having left early or joined late.
 LOW_SHARE = 75
+# Joining this many minutes after the class started, or leaving this long before it ended, still counts as on time.
+GRACE_MINUTES = 10
 
 
 class StrictBody(BaseModel):
@@ -45,6 +48,17 @@ class DayRequest(StrictBody):
 
 class ClassRequest(DayRequest):
     meetingId: str = Field(pattern=r'^\d{8,13}$')
+
+
+# Zoom lists past meetings in windows of at most a month, so a period download stays within one.
+MAX_RANGE_DAYS = 31
+
+
+class RangeRequest(StrictBody):
+    accountId: str = Field(min_length=1, max_length=200)
+    meetingId: str = Field(pattern=r'^\d{8,13}$')
+    start: date
+    end: date
 
 
 # ---------------------------------------------------------------- Zoom calls
@@ -168,6 +182,29 @@ def sessions_on(account_id: str, zoom: Zoom, day: date) -> list[dict]:
     return remember(f'sessions:{account_id}:{day}', 120 if day >= today - timedelta(days=1) else 900, load)
 
 
+def sessions_between(account_id: str, zoom: Zoom, first: date, last: date) -> list[dict]:
+    """Every Zoom session that started between these India dates (inclusive)."""
+    def load():
+        stop = min(last + timedelta(days=1), datetime.now(timezone.utc).date())
+        windows, cursor = [], first - timedelta(days=1)
+        while cursor <= stop:  # Zoom accepts at most a month per call.
+            upto = min(cursor + timedelta(days=29), stop)
+            windows.append((cursor, upto))
+            cursor = upto + timedelta(days=1)
+        jobs = [(user, a, b) for user in hosts(zoom) for a, b in windows]
+        with ThreadPoolExecutor(WORKERS) as pool:
+            lists = pool.map(lambda job: zoom.pages(f'/report/users/{job[0]}/meetings', 'meetings',
+                type='past', **{'from': job[1].isoformat(), 'to': job[2].isoformat()}), jobs)
+        found = {}
+        for meeting in (item for items in lists for item in items):
+            began = zoom_time(meeting.get('start_time'))
+            if began and meeting.get('uuid') and first <= began.astimezone(IST).date() <= last:
+                found[meeting['uuid']] = meeting
+        return sorted(found.values(), key=lambda m: m['start_time'])
+    today = datetime.now(IST).date()
+    return remember(f'range:{account_id}:{first}:{last}', 120 if last >= today - timedelta(days=1) else 900, load)
+
+
 def participants(account_id: str, zoom: Zoom, session: dict) -> list:
     def load():
         try:
@@ -227,8 +264,9 @@ def group_classes(sessions: list[dict]) -> list[dict]:
     return sorted(classes.values(), key=lambda c: c['start'])
 
 
-def attendance(sessions: list[dict], records: list[list]) -> list[dict]:
-    """Who joined, merging each person's rejoins. The host (trainer's Zoom user) is left out."""
+def attendance(sessions: list[dict], records: list[list], hosts_only: bool = False) -> list[dict]:
+    """Who joined, merging each person's rejoins. The host (trainer's Zoom user) is left out,
+    or, with hosts_only, is all that is kept."""
     host_emails = {(s.get('user_email') or '').lower() for s in sessions} - {''}
     host_names = {normal_name(s.get('user_name') or '') for s in sessions} - {''}
     rows = []
@@ -237,7 +275,8 @@ def attendance(sessions: list[dict], records: list[list]) -> list[dict]:
             if p.get('status') == 'in_waiting_room':
                 continue
             name, email = (p.get('name') or '').strip(), (p.get('user_email') or '').strip().lower()
-            if email in host_emails or (normal_name(name) in host_names and not email):
+            is_host = email in host_emails or (normal_name(name) in host_names and not email)
+            if is_host != hosts_only:
                 continue
             joined = zoom_time(p.get('join_time')) or zoom_time(session.get('start_time'))
             left = zoom_time(p.get('leave_time')) or joined + timedelta(seconds=int(p.get('duration') or 0))
@@ -266,6 +305,38 @@ def attendance(sessions: list[dict], records: list[list]) -> list[dict]:
             'email': item['email'], 'joins': len(spans), 'firstJoin': iso(spans[0][0]), 'lastLeave': iso(max(end for _, end in spans)),
             'minutes': covered_minutes(spans), 'spans': [[iso(a), iso(b)] for a, b in spans]})
     return sorted(result, key=lambda p: (-p['minutes'], p['name'].lower()))
+
+
+def score(people: list[dict], held: dict) -> list[dict]:
+    """Share of the class attended, and how late each person came and how early they left."""
+    for person in people:
+        person['share'] = min(100, round(100 * person['minutes'] / held['minutes']))
+        late = (zoom_time(person['firstJoin']) - held['start']).total_seconds() / 60
+        early = (held['end'] - zoom_time(person['lastLeave'])).total_seconds() / 60
+        person['lateMinutes'] = max(0, round(late))
+        person['earlyMinutes'] = max(0, round(early))
+    return people
+
+
+def host_presence(sessions: list[dict], records: list[list], held: dict) -> dict | None:
+    """When the host (the trainer's Zoom user) was in the class, scored like everyone else.
+    None when the host never joined: the class ran without its trainer."""
+    found = attendance(sessions, records, hosts_only=True)
+    if not found:
+        return None
+    spans = sorted((zoom_time(a), zoom_time(b)) for p in found for a, b in p['spans'])
+    host = {'name': held['host'] or found[0]['name'], 'email': next((p['email'] for p in found if p['email']), ''),
+            'joins': len(spans), 'firstJoin': iso(spans[0][0]), 'lastLeave': iso(max(b for _, b in spans)),
+            'minutes': covered_minutes(spans), 'spans': [[iso(a), iso(b)] for a, b in spans]}
+    return score([host], held)[0]
+
+
+def came_late(person: dict) -> bool:
+    return person['lateMinutes'] > GRACE_MINUTES
+
+
+def left_early(person: dict) -> bool:
+    return person['earlyMinutes'] > GRACE_MINUTES
 
 
 def recordings(account_id: str, day: date) -> dict[str, dict]:
@@ -319,17 +390,65 @@ def class_report(body: ClassRequest) -> dict:
         records = list(pool.map(lambda s: participants(body.accountId, zoom, s), sessions))
     held = group_classes(sessions)[0]
     span = held['minutes']
-    people = attendance(sessions, records)
-    for person in people:
-        person['share'] = min(100, round(100 * person['minutes'] / span))
+    people = score(attendance(sessions, records), held)
+    presence = host_presence(sessions, records, held)
     return {'date': body.date.isoformat(), 'meetingId': body.meetingId, 'topic': held['topic'], 'host': held['host'],
         'start': iso(held['start']), 'end': iso(held['end']), 'minutes': span, 'sessions': held['sessions'],
+        'graceMinutes': GRACE_MINUTES, 'hostPresence': presence,
         'recording': recordings(body.accountId, body.date).get(body.meetingId), 'people': people}
 
 
 @router.post('/report')
 def report(body: ClassRequest, principal: Admin):
     return class_report(body)
+
+
+def range_report(body: RangeRequest) -> dict:
+    """The same class (meeting ID) on every day it was held in the period, one entry per day."""
+    if body.start > body.end:
+        raise HTTPException(400, 'The start date must be on or before the end date')
+    check_day(body.end)
+    if (body.end - body.start).days >= MAX_RANGE_DAYS:
+        raise HTTPException(400, f'Pick a period of {MAX_RANGE_DAYS} days or less')
+    zoom = connect(body.accountId)
+    sessions = [s for s in sessions_between(body.accountId, zoom, body.start, body.end) if str(s.get('id')) == body.meetingId]
+    if not sessions:
+        raise HTTPException(404, 'This class was not held in that period')
+    with ThreadPoolExecutor(WORKERS) as pool:
+        records = dict(zip((s['uuid'] for s in sessions), pool.map(lambda s: participants(body.accountId, zoom, s), sessions)))
+    by_day: dict[date, list[dict]] = {}
+    for session in sessions:
+        by_day.setdefault(zoom_time(session['start_time']).astimezone(IST).date(), []).append(session)
+    held = []
+    for day, day_sessions in sorted(by_day.items()):
+        item = group_classes(day_sessions)[0]
+        day_records = [records[s['uuid']] for s in day_sessions]
+        people = score(attendance(day_sessions, day_records), item)
+        held.append({'date': day.isoformat(), 'start': iso(item['start']), 'end': iso(item['end']),
+            'minutes': item['minutes'], 'host': item['host'], 'hostPresence': host_presence(day_sessions, day_records, item),
+            'people': people})
+    return {'meetingId': body.meetingId, 'topic': group_classes(sessions)[-1]['topic'], 'start': body.start.isoformat(),
+        'end': body.end.isoformat(), 'classes': held}
+
+
+def register(classes: list[dict]) -> list[dict]:
+    """One row per person across the period. Someone seen without an email on one day and with it
+    on another is the same person when their name points to exactly one email."""
+    emails_by_name: dict[str, set] = {}
+    for held in classes:
+        for p in held['people']:
+            if p['email']:
+                emails_by_name.setdefault(normal_name(p['name']), set()).add(p['email'])
+    people: dict[str, dict] = {}
+    for index, held in enumerate(classes):
+        for p in held['people']:
+            matches = emails_by_name.get(normal_name(p['name']), set())
+            key = p['email'] or (next(iter(matches)) if len(matches) == 1 else p['key'])
+            item = people.setdefault(key, {'name': p['name'], 'email': key if '@' in key else '', 'days': {}})
+            seen = item['days'].get(index)
+            if not seen or p['minutes'] > seen['minutes']:
+                item['days'][index] = p
+    return sorted(people.values(), key=lambda x: (-len(x['days']), x['name'].lower()))
 
 
 # ---------------------------------------------------------------- Excel
@@ -357,16 +476,17 @@ STYLES = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <borders count="2"><border/><border><left style="thin"><color rgb="FFC9CFE6"/></left><right style="thin"><color rgb="FFC9CFE6"/></right>
 <top style="thin"><color rgb="FFC9CFE6"/></top><bottom style="thin"><color rgb="FFC9CFE6"/></bottom></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<cellXfs count="9"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="0" fontId="3" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
 <xf numFmtId="0" fontId="4" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
 <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
 <xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-<xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf></cellXfs>
+<xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf></cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'''
-TITLE, NOTE, HEAD, NAME, CELL, GOOD, LOW = 1, 2, 3, 4, 5, 6, 7
+TITLE, NOTE, HEAD, NAME, CELL, GOOD, LOW, ORANGE = 1, 2, 3, 4, 5, 6, 7, 8
 
 
 def sheet(rows: list[tuple[int, list[tuple[object, int]]]], widths: list[int], freeze_row: int) -> str:
@@ -427,16 +547,38 @@ def clock(value: str) -> str:
     return datetime.fromisoformat(value.replace('Z', '+00:00')).astimezone(IST).strftime('%I:%M %p').lstrip('0')
 
 
+def lateness(person: dict) -> list[tuple[object, int]]:
+    """'Came late' (red) and 'Left early' (orange) cells past the grace time, matching the LMS page."""
+    return [(f"{person['lateMinutes']} min late", LOW) if came_late(person) else ('On time', GOOD),
+            (f"{person['earlyMinutes']} min early", ORANGE) if left_early(person) else ('Stayed to end', GOOD)]
+
+
+def host_line(name: str, presence: dict | None) -> tuple[str, int]:
+    """One line about the trainer (host) for the top of a sheet."""
+    if not presence:
+        return (f'Trainer (host) {name or ""} did not join this class.'.replace('  ', ' '), LOW)
+    flags = [f"late by {presence['lateMinutes']} min" if came_late(presence) else '',
+             f"left {presence['earlyMinutes']} min early" if left_early(presence) else '']
+    extra = ', '.join(f for f in flags if f)
+    return (f"Trainer (host) {presence['name']}: joined {clock(presence['firstJoin'])}, left {clock(presence['lastLeave'])}, "
+            f"{presence['minutes']} min in class ({presence['share']}%)" + (f' — {extra}.' if extra else '.'),
+            LOW if came_late(presence) else ORANGE if left_early(presence) else NAME)
+
+
 def report_workbook(data: dict) -> bytes:
     day = date.fromisoformat(data['date'])
     title = f"{data['topic']} — {day:%d %b %Y} ({clock(data['start'])} to {clock(data['end'])} IST, {data['minutes']} min)"
     rows = [(1, [(title, TITLE)]),
-            (2, [(f"{len(data['people'])} people joined. Time in class counts rejoins once; "
-                  f'under {LOW_SHARE}% of the class is marked red.', NOTE)]),
-            (4, [(h, HEAD) for h in ('Name', 'Email', 'First joined', 'Last left', 'Minutes in class', '% of class', 'Times joined')])]
+            (2, [(f"{len(data['people'])} people joined, {sum(map(came_late, data['people']))} came late and "
+                  f"{sum(map(left_early, data['people']))} left early (more than {GRACE_MINUTES} min). Time in class counts "
+                  f'rejoins once; under {LOW_SHARE}% of the class is marked red.', NOTE)]),
+            (3, [host_line(data['host'], data.get('hostPresence'))]),
+            (4, [(h, HEAD) for h in ('Name', 'Email', 'First joined', 'Last left', 'Minutes in class', '% of class',
+                                     'Came late', 'Left early', 'Times joined')])]
     for number, p in enumerate(data['people'], 5):
         rows.append((number, [(p['name'], NAME), (p['email'], CELL), (clock(p['firstJoin']), CELL), (clock(p['lastLeave']), CELL),
-            (p['minutes'], CELL), (f"{p['share']}%", GOOD if p['share'] >= LOW_SHARE else LOW), (p['joins'], CELL)]))
+            (p['minutes'], CELL), (f"{p['share']}%", GOOD if p['share'] >= LOW_SHARE else LOW),
+            *lateness(p), (p['joins'], CELL)]))
     times = [(1, [('Every time each person entered and left (IST). Several lines mean they dropped out and joined again.', NOTE)]),
              (3, [(h, HEAD) for h in ('Name', 'Joined', 'Left', 'Minutes')])]
     number = 4
@@ -445,13 +587,90 @@ def report_workbook(data: dict) -> bytes:
             minutes = round((zoom_time(end) - zoom_time(start)).total_seconds() / 60)
             times.append((number, [(p['name'], NAME), (clock(start), CELL), (clock(end), CELL), (minutes, CELL)]))
             number += 1
-    return workbook([('Attendance', sheet(rows, [30, 32, 14, 14, 16, 12, 14], 4)),
+    return workbook([('Attendance', sheet(rows, [30, 32, 14, 14, 16, 12, 14, 14, 14], 4)),
                      ('Join and leave times', sheet(times, [30, 14, 14, 12], 3))])
+
+
+def range_workbook(data: dict) -> bytes:
+    first, last = date.fromisoformat(data['start']), date.fromisoformat(data['end'])
+    classes, people = data['classes'], register(data['classes'])
+    count = len(classes)
+    days = [date.fromisoformat(c['date']) for c in classes]
+    rows = [(1, [(f"{data['topic']} — attendance {first:%d %b %Y} to {last:%d %b %Y}", TITLE)]),
+            (2, [(f'{count} {"class" if count == 1 else "classes"} held, {len(people)} people joined. Each date shows the share '
+                  f'of that class the person attended (under {LOW_SHARE}% is red); "Absent" means they did not join. Late or '
+                  f'early means more than {GRACE_MINUTES} min after the start or before the end.', NOTE)]),
+            (4, [(h, HEAD) for h in ('Name', 'Email', 'Classes attended', 'Minutes in class', 'Average % of classes',
+                                     'Times came late', 'Times left early')]
+                + [(f'{d:%a %d %b}', HEAD) for d in days])]
+    for number, person in enumerate(people, 5):
+        shares = [person['days'][i]['share'] if i in person['days'] else 0 for i in range(count)]
+        average = round(sum(shares) / count) if count else 0
+        cells = [(person['name'], NAME), (person['email'], CELL), (f"{len(person['days'])} of {count}", CELL),
+                 (sum(p['minutes'] for p in person['days'].values()), CELL),
+                 (f'{average}%', GOOD if average >= LOW_SHARE else LOW)]
+        for flagged, tone in ((came_late, LOW), (left_early, ORANGE)):
+            total = sum(map(flagged, person['days'].values()))
+            cells.append((total, tone if total else GOOD))
+        for i in range(count):
+            share = person['days'][i]['share'] if i in person['days'] else None
+            cells.append(('Absent', LOW) if share is None else (f'{share}%', GOOD if share >= LOW_SHARE else LOW))
+        rows.append((number, cells))
+    held = [(1, [('Every day this class was held in the period (IST), with when the trainer (host) was there.', NOTE)]),
+            (3, [(h, HEAD) for h in ('Date', 'Time', 'Minutes', 'People joined', 'Trainer (host)', 'Host joined',
+                                     'Host left', 'Host minutes', 'Host came late', 'Host left early')])]
+    for number, c in enumerate(classes, 4):
+        host = c.get('hostPresence')
+        cells = [(f"{date.fromisoformat(c['date']):%a %d %b %Y}", NAME), (f"{clock(c['start'])} to {clock(c['end'])}", CELL),
+                 (c['minutes'], CELL), (len(c['people']), CELL), (c.get('host') or '', CELL)]
+        if host:
+            cells += [(clock(host['firstJoin']), CELL), (clock(host['lastLeave']), CELL), (host['minutes'], CELL), *lateness(host)]
+        else:
+            cells += [('Did not join', LOW), (None, CELL), (None, CELL), (None, CELL), (None, CELL)]
+        held.append((number, cells))
+    each = [(1, [('Each person in each class (IST).', NOTE)]),
+            (3, [(h, HEAD) for h in ('Date', 'Name', 'Email', 'First joined', 'Last left', 'Minutes in class', '% of class',
+                                     'Came late', 'Left early')])]
+    number = 4
+    for c in classes:
+        day = f"{date.fromisoformat(c['date']):%d %b %Y}"
+        for p in c['people']:
+            each.append((number, [(day, CELL), (p['name'], NAME), (p['email'], CELL), (clock(p['firstJoin']), CELL),
+                (clock(p['lastLeave']), CELL), (p['minutes'], CELL), (f"{p['share']}%", GOOD if p['share'] >= LOW_SHARE else LOW),
+                *lateness(p)]))
+            number += 1
+    times = [(1, [('Every time each person entered and left (IST). Several lines on a day mean they dropped out and joined again.', NOTE)]),
+             (3, [(h, HEAD) for h in ('Date', 'Name', 'Joined', 'Left', 'Minutes')])]
+    number = 4
+    for c in classes:
+        day = f"{date.fromisoformat(c['date']):%d %b %Y}"
+        for p in c['people']:
+            for start, end in p['spans']:
+                minutes = round((zoom_time(end) - zoom_time(start)).total_seconds() / 60)
+                times.append((number, [(day, CELL), (p['name'], NAME), (clock(start), CELL), (clock(end), CELL), (minutes, CELL)]))
+                number += 1
+    return workbook([('Attendance', sheet(rows, [30, 32, 16, 16, 18, 16, 16] + [13] * count, 4)),
+                     ('Classes held', sheet(held, [20, 24, 12, 16, 24, 14, 14, 14, 16, 16], 3)),
+                     ('Each class', sheet(each, [14, 30, 32, 14, 14, 16, 12, 14, 16], 3)),
+                     ('Join and leave times', sheet(times, [14, 30, 14, 14, 12], 3))])
+
+
+def excel(content: bytes, filename: str) -> Response:
+    return Response(content, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        headers={'Content-Disposition': f'attachment; filename="{filename}"'})
+
+
+def file_topic(topic: str) -> str:
+    return re.sub(r'[^A-Za-z0-9]+', '-', topic).strip('-')[:60] or 'class'
+
+
+@router.post('/export-range')
+def export_range(body: RangeRequest, principal: Admin):
+    data = range_report(body)
+    return excel(range_workbook(data), f"attendance-{file_topic(data['topic'])}-{body.start.isoformat()}-to-{body.end.isoformat()}.xlsx")
 
 
 @router.post('/export')
 def export(body: ClassRequest, principal: Admin):
     data = class_report(body)
-    safe = re.sub(r'[^A-Za-z0-9]+', '-', data['topic']).strip('-')[:60] or 'class'
-    return Response(report_workbook(data), media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        headers={'Content-Disposition': f'attachment; filename="attendance-{safe}-{body.date.isoformat()}.xlsx"'})
+    return excel(report_workbook(data), f"attendance-{file_topic(data['topic'])}-{body.date.isoformat()}.xlsx")

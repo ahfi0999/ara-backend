@@ -31,6 +31,8 @@ def test_admin_permission_required():
     assert client.get(BASE + '/accounts').status_code == 403
     for path in ('/classes', '/report', '/export'):
         assert client.post(BASE + path, json=body).status_code == 403
+    period = {'accountId': 'a', 'meetingId': '97697255995', 'start': '2026-12-01', 'end': '2026-12-18'}
+    assert client.post(BASE + '/export-range', json=period).status_code == 403
 
 
 def test_zoom_errors_say_what_to_fix():
@@ -126,3 +128,120 @@ def test_future_dates_are_refused():
     app.dependency_overrides[authenticate] = lambda: ADMIN
     response = TestClient(app).post(BASE + '/classes', json={'accountId': 'acc', 'date': '2999-01-01'})
     assert response.status_code == 400 and response.json()['detail'] == 'Pick today or an earlier date'
+
+
+def test_late_and_early_count_only_past_the_grace_time():
+    [held] = m.group_classes([session('a', '2026-12-18T14:30:00Z', '2026-12-18T16:10:00Z', 100)])
+    people = [{'minutes': 100, 'firstJoin': '2026-12-18T14:40:00Z', 'lastLeave': '2026-12-18T16:00:00Z'},  # 10 min each: on time
+              {'minutes': 60, 'firstJoin': '2026-12-18T14:55:00Z', 'lastLeave': '2026-12-18T15:40:00Z'},
+              {'minutes': 100, 'firstJoin': '2026-12-18T14:20:00Z', 'lastLeave': '2026-12-18T16:20:00Z'}]  # waiting before start
+    m.score(people, held)
+    assert [(p['lateMinutes'], p['earlyMinutes']) for p in people] == [(10, 10), (25, 30), (0, 0)]
+    assert [(m.came_late(p), m.left_early(p)) for p in people] == [(False, False), (True, True), (False, False)]
+
+
+def test_report_and_excel_show_who_came_late_and_left_early(monkeypatch):
+    sessions = [session('a', '2026-12-18T14:30:00Z', '2026-12-18T16:10:00Z', 100)]
+    monkeypatch.setattr(m, 'connect', lambda account: object())
+    monkeypatch.setattr(m, 'sessions_on', lambda account, zoom, day: sessions)
+    monkeypatch.setattr(m, 'participants', lambda account, zoom, s: [
+        person('Asha', '2026-12-18T14:50:00Z', '2026-12-18T16:10:00Z'),
+        person('Ravi', '2026-12-18T14:30:00Z', '2026-12-18T15:00:00Z')])
+    monkeypatch.setattr(m, 'recordings', lambda account, day: {})
+    monkeypatch.setattr(m, 'check_day', lambda day: None)
+    app = FastAPI(); app.include_router(m.router)
+    app.dependency_overrides[authenticate] = lambda: ADMIN
+    client = TestClient(app)
+    body = {'accountId': 'acc', 'date': '2026-12-18', 'meetingId': '97697255995'}
+    report = client.post(BASE + '/report', json=body).json()
+    assert report['graceMinutes'] == 10
+    assert {p['name']: (p['lateMinutes'], p['earlyMinutes']) for p in report['people']} == {'Asha': (20, 0), 'Ravi': (0, 70)}
+    sheet = zipfile.ZipFile(io.BytesIO(client.post(BASE + '/export', json=body).content)).read('xl/worksheets/sheet1.xml').decode()
+    assert '20 min late' in sheet and '70 min early' in sheet and '1 came late and 1 left early' in sheet
+
+
+def test_period_lookups_stay_within_zooms_one_month_window():
+    calls = []
+
+    class FakeZoom:
+        def pages(self, path, key, **params):
+            if path == '/users':
+                return [{'id': 'u1'}]
+            calls.append((date.fromisoformat(params['from']), date.fromisoformat(params['to'])))
+            return [session('in', '2026-10-31T14:30:00Z', '2026-10-31T16:00:00Z', 90),
+                    # 1 Nov 00:30 IST is after the period in India.
+                    session('after', '2026-10-31T19:00:00Z', '2026-10-31T20:00:00Z', 60)]
+    found = m.sessions_between('test-account-range', FakeZoom(), date(2026, 10, 1), date(2026, 10, 31))
+    assert [s['uuid'] for s in found] == ['in']
+    calls.sort()
+    assert calls[0][0] == date(2026, 9, 30) and calls[-1][1] == date(2026, 11, 1)
+    assert all((b - a).days < 30 for a, b in calls)
+    assert all((later[0] - earlier[1]).days == 1 for earlier, later in zip(calls, calls[1:]))
+
+
+def test_period_download_builds_one_register_for_every_day_the_class_ran(monkeypatch):
+    sessions = [session('d1', '2026-12-15T14:30:00Z', '2026-12-15T16:10:00Z', 100),
+                session('d2', '2026-12-16T14:30:00Z', '2026-12-16T16:10:00Z', 100),
+                session('other', '2026-12-16T10:00:00Z', '2026-12-16T11:00:00Z', 60, meeting_id=111222333, topic='Other')]
+    people = {
+        'd1': [person('Asha K', '2026-12-15T14:30:00Z', '2026-12-15T16:10:00Z', email='asha@example.com'),
+               person('Ravi', '2026-12-15T14:50:00Z', '2026-12-15T15:30:00Z')],
+        # Asha joins without her email the next day and is still one row; Ravi does not come.
+        'd2': [person('Asha K', '2026-12-16T14:30:00Z', '2026-12-16T16:10:00Z')],
+    }
+    monkeypatch.setattr(m, 'connect', lambda account: object())
+    monkeypatch.setattr(m, 'sessions_between', lambda account, zoom, first, last: sessions)
+    monkeypatch.setattr(m, 'participants', lambda account, zoom, s: people[s['uuid']])
+    app = FastAPI(); app.include_router(m.router)
+    app.dependency_overrides[authenticate] = lambda: ADMIN
+    client = TestClient(app)
+    body = {'accountId': 'acc', 'meetingId': '97697255995', 'start': '2026-12-01', 'end': '2026-12-20'}
+
+    response = client.post(BASE + '/export-range', json=body)
+    assert response.status_code == 200
+    assert 'attendance-ServiceNow-8pm-2026-12-01-to-2026-12-20.xlsx' in response.headers['content-disposition']
+    book = zipfile.ZipFile(io.BytesIO(response.content))
+    for name in book.namelist():
+        parseString(book.read(name))
+    register = book.read('xl/worksheets/sheet1.xml').decode()
+    assert '2 classes held, 2 people joined' in register
+    assert 'Tue 15 Dec' in register and 'Wed 16 Dec' in register
+    assert '2 of 2' in register and '1 of 2' in register and 'Absent' in register
+    assert register.count('asha@example.com') == 1
+    classes_sheet = book.read('xl/worksheets/sheet2.xml').decode()
+    assert classes_sheet.count('Did not join') == 2  # the host was never in these test classes
+    detail = book.read('xl/worksheets/sheet3.xml').decode()
+    assert '20 min late' in detail and '40 min early' in detail
+
+    assert client.post(BASE + '/export-range', json={**body, 'meetingId': '999888777'}).status_code == 404
+    assert client.post(BASE + '/export-range', json={**body, 'start': '2026-12-21', 'end': '2026-12-20'}).status_code == 400
+    too_long = client.post(BASE + '/export-range', json={**body, 'start': '2026-11-01', 'end': '2026-12-20'})
+    assert too_long.status_code == 400 and '31 days' in too_long.json()['detail']
+    assert client.post(BASE + '/export-range', json={**body, 'end': '2999-01-01'}).status_code == 400
+
+
+def test_report_shows_when_the_trainer_host_was_there_or_that_they_never_joined(monkeypatch):
+    sessions = [session('a', '2026-12-18T14:30:00Z', '2026-12-18T16:10:00Z', 100)]
+    joined = {'value': [person('Fiona Solutions', '2026-12-18T14:45:00Z', '2026-12-18T16:10:00Z', email='host@fiona.example'),
+                        person('Asha', '2026-12-18T14:30:00Z', '2026-12-18T16:10:00Z')]}
+    monkeypatch.setattr(m, 'connect', lambda account: object())
+    monkeypatch.setattr(m, 'sessions_on', lambda account, zoom, day: sessions)
+    monkeypatch.setattr(m, 'participants', lambda account, zoom, s: joined['value'])
+    monkeypatch.setattr(m, 'recordings', lambda account, day: {})
+    monkeypatch.setattr(m, 'check_day', lambda day: None)
+    app = FastAPI(); app.include_router(m.router)
+    app.dependency_overrides[authenticate] = lambda: ADMIN
+    client = TestClient(app)
+    body = {'accountId': 'acc', 'date': '2026-12-18', 'meetingId': '97697255995'}
+
+    report = client.post(BASE + '/report', json=body).json()
+    assert [p['name'] for p in report['people']] == ['Asha']  # the host is not counted as a learner
+    host = report['hostPresence']
+    assert (host['name'], host['lateMinutes'], host['earlyMinutes'], host['minutes']) == ('Fiona Solutions', 15, 0, 85)
+    sheet = zipfile.ZipFile(io.BytesIO(client.post(BASE + '/export', json=body).content)).read('xl/worksheets/sheet1.xml').decode()
+    assert 'Trainer (host) Fiona Solutions: joined 8:15 PM' in sheet and 'late by 15 min' in sheet
+
+    joined['value'] = [person('Asha', '2026-12-18T14:30:00Z', '2026-12-18T16:10:00Z')]
+    assert client.post(BASE + '/report', json=body).json()['hostPresence'] is None
+    sheet = zipfile.ZipFile(io.BytesIO(client.post(BASE + '/export', json=body).content)).read('xl/worksheets/sheet1.xml').decode()
+    assert 'Trainer (host) Fiona Solutions did not join this class.' in sheet
