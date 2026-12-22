@@ -13,6 +13,7 @@ import hmac
 import re
 import logging
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Annotated
 from uuid import uuid4
 import httpx
@@ -258,7 +259,8 @@ def sync_recordings(limit: int | None = None) -> dict:
 
 
 def _sync(limit: int | None) -> dict:
-    summary = {'accounts': 0, 'found': 0, 'started': 0, 'ready': 0, 'failed': 0, 'errors': []}
+    began = monotonic()
+    summary = {'accounts': 0, 'found': 0, 'started': 0, 'ready': 0, 'failed': 0, 'named': 0, 'errors': []}
     with lms_connection() as db:
         if not table_ready(db):
             raise HTTPException(409, 'Class recordings have not been enabled for this environment')
@@ -335,6 +337,12 @@ def _sync(limit: int | None) -> dict:
                     "updatedAt"=now() WHERE id=%s''', (item['id'],))
                 summary['failed'] += 1
     reconcile_vimeo(summary)
+    # Suggested names for the "Add link" picker (Setup -> AI), a few per run and only while time is left.
+    try:
+        from .topic_suggestions import name_recordings
+        summary['named'] = name_recordings(deadline=began + 25)
+    except Exception as error:  # naming must never stop the copies
+        summary['errors'].append(f"Naming: {getattr(error, 'detail', type(error).__name__)}")
     return summary
 
 
@@ -542,21 +550,24 @@ def lesson_recordings(program_id: int, principal: Annotated[Principal, Depends(a
     narrows them by Zoom account, then date. Assigned trainers: only ready recordings already
     shared with one of this course's batches (same rule as editing the course).
     """
+    from .topic_suggestions import names_ready
     from .trainer_scope import course_editor
     with lms_connection() as db:
         role = course_editor(db, principal, program_id)
         if not table_ready(db):
             return {'items': []}
+        # What each class was about, suggested by AI from its captions (Setup -> AI), when known.
+        named = ',nullif(r."aiTitle",\'\') AS "aiTitle"' if names_ready(db) else ',NULL AS "aiTitle"'
         if role == 'admin':
-            items = db.execute(f'''SELECT {_FIELDS},r."zoomAccountId" {_JOINS} WHERE r.status NOT IN ('IGNORED','DELETED')
+            items = db.execute(f'''SELECT {_FIELDS},r."zoomAccountId"{named} {_JOINS} WHERE r.status NOT IN ('IGNORED','DELETED')
                 AND r.error IS DISTINCT FROM 'Deleted in Vimeo'
                 ORDER BY r."recordedAt" DESC LIMIT 1000''').fetchall()
-            return {'items': [{k: item[k] for k in ('id', 'topic', 'recordedAt', 'durationMinutes', 'batchName',
+            return {'items': [{k: item.get(k) for k in ('id', 'topic', 'aiTitle', 'recordedAt', 'durationMinutes', 'batchName',
                                                      'status', 'zoomAccountId', 'zoomAccount')}
                                | {'playerUrl': item['playerUrl'] if item['status'] == 'READY' else None}
                                for item in items]}
-        items = db.execute(f'''SELECT {_FIELDS} {_JOINS} WHERE r.status='READY' AND r."playerUrl" IS NOT NULL
+        items = db.execute(f'''SELECT {_FIELDS}{named} {_JOINS} WHERE r.status='READY' AND r."playerUrl" IS NOT NULL
             AND b."trainingProgramId"=%s
             ORDER BY b.name, r."recordedAt" DESC LIMIT 500''', (program_id,)).fetchall()
-    return {'items': [{k: item[k] for k in ('id', 'topic', 'recordedAt', 'durationMinutes', 'batchName', 'playerUrl')}
+    return {'items': [{k: item.get(k) for k in ('id', 'topic', 'aiTitle', 'recordedAt', 'durationMinutes', 'batchName', 'playerUrl')}
                       for item in items]}

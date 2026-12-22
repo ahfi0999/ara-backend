@@ -64,6 +64,10 @@ from .class_recordings import router as class_recordings_router
 app.include_router(class_recordings_router)
 from .vimeo_settings import router as vimeo_settings_router
 app.include_router(vimeo_settings_router)
+from .ai_provider import router as ai_provider_router
+app.include_router(ai_provider_router)
+from .topic_suggestions import router as topic_suggestions_router
+app.include_router(topic_suggestions_router)
 from .batch_classes import router as batch_classes_router
 app.include_router(batch_classes_router)
 app.include_router(admin_activity_router)

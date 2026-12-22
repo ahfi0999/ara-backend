@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from app.main import app
 from app.auth import authenticate, Principal
-from app import ai_helper
+from app import ai_helper, ai_provider
 
 
 def test_limit_is_subject_scoped_and_expires():
@@ -23,10 +23,10 @@ def test_limit_is_subject_scoped_and_expires():
 
 def test_provider_uses_verified_identity_and_preserves_model_without_echoing_failure():
     app.dependency_overrides[authenticate] = lambda: Principal(subject='verified-learner', permissions=frozenset(['read:my-training']))
-    provider=Mock()
+    provider=Mock(status_code=200)
     provider.json.return_value={'choices':[{'message':{'content':'**Fixture answer**'}}]}
     try:
-        with patch.object(ai_helper,'get_settings',return_value=SimpleNamespace(openai_api_key='fixture-key')), patch.object(ai_helper.httpx,'post',return_value=provider) as post, TestClient(app) as client:
+        with patch.object(ai_provider,'_stored',return_value=None), patch.object(ai_provider,'get_settings',return_value=SimpleNamespace(openai_api_key='fixture-key')), patch.object(ai_provider.httpx,'post',return_value=provider) as post, TestClient(app) as client:
             response=client.post('/api/lms/utils/kona-ai',json={'question':'Explain classes'})
             assert response.json()=={'answer':'**Fixture answer**'}
             payload=post.call_args.kwargs['json']

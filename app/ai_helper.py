@@ -3,11 +3,10 @@ from collections import OrderedDict
 from threading import Lock
 from time import monotonic
 from typing import Annotated
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from .auth import Principal, require_permission
-from .config import get_settings
+from .ai_provider import ai_config, complete
 
 router = APIRouter(prefix='/api/lms/utils', tags=['AI helper'])
 _usage = OrderedDict()
@@ -39,21 +38,17 @@ class Question(BaseModel):
 @router.post('/fiona-ai')
 @router.post('/kona-ai', include_in_schema=False)
 def answer(body: Question, response: Response, principal: Annotated[Principal, Depends(require_permission('read:my-training'))]):
-    key = get_settings().openai_api_key
-    if not key:
+    # The provider an admin chose in Setup -> AI, else the settings-file OpenAI key (gpt-4) as before.
+    config = ai_config()
+    if not config:
         raise HTTPException(503, 'AI responses are not configured')
     remaining = reserve(principal.subject)
     response.headers['X-RateLimit-Limit'] = '10'
     response.headers['X-RateLimit-Remaining'] = str(remaining)
     try:
-        result = httpx.post('https://api.openai.com/v1/chat/completions',
-            headers={'Authorization': 'Bearer ' + key}, timeout=60, follow_redirects=False,
-            json={'model': 'gpt-4', 'user': principal.subject, 'messages': [{'role': 'user',
-                'content': body.question + ".don't answer if question is not related to software industry. Format the response in markdown format."}]})
-        result.raise_for_status()
-        content = result.json()['choices'][0]['message']['content'] or ''
-        if not isinstance(content, str):
-            raise ValueError()
+        content = complete('You are Fiona AI, a helpful assistant for people learning software skills.',
+            body.question + ".don't answer if question is not related to software industry. Format the response in markdown format.",
+            config=config, max_tokens=2000, timeout=60, user=principal.subject)
     except Exception:
         raise HTTPException(503, 'AI responses are unavailable. Please try again later') from None
     return {'answer': content}
