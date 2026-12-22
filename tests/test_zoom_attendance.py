@@ -13,9 +13,12 @@ BASE = '/api/lms/zoom-attendance'
 DAY = date(2026, 12, 18)
 
 
-def session(uuid, start, end, minutes, meeting_id=97697255995, topic='ServiceNow 8pm'):
-    return {'uuid': uuid, 'id': meeting_id, 'topic': topic, 'start_time': start, 'end_time': end, 'duration': minutes,
-            'user_name': 'Fiona Solutions', 'user_email': 'host@fiona.example'}
+def session(uuid, start, end, minutes, meeting_id=97697255995, topic='ServiceNow 8pm', count=None):
+    found = {'uuid': uuid, 'id': meeting_id, 'topic': topic, 'start_time': start, 'end_time': end, 'duration': minutes,
+             'user_name': 'Fiona Solutions', 'user_email': 'host@fiona.example'}
+    if count is not None:
+        found['participants_count'] = count
+    return found
 
 
 def person(name, start, end, email='', status='in_meeting'):
@@ -245,3 +248,57 @@ def test_report_shows_when_the_trainer_host_was_there_or_that_they_never_joined(
     assert client.post(BASE + '/report', json=body).json()['hostPresence'] is None
     sheet = zipfile.ZipFile(io.BytesIO(client.post(BASE + '/export', json=body).content)).read('xl/worksheets/sheet1.xml').decode()
     assert 'Trainer (host) Fiona Solutions did not join this class.' in sheet
+
+
+def test_someone_alone_in_the_link_before_or_after_class_does_not_move_its_times():
+    # 9 Dec: one learner opened the link at 7:19 PM and sat alone for 3 minutes; the class ran 7:59 to 10:10.
+    sessions = [session('early', '2026-12-09T13:49:00Z', '2026-12-09T13:52:00Z', 3, count=1),
+                session('class', '2026-12-09T14:29:00Z', '2026-12-09T16:40:00Z', 131, count=14),
+                session('after', '2026-12-09T16:45:00Z', '2026-12-09T16:46:00Z', 1, count=1)]
+    [held] = m.group_classes(sessions)
+    assert (m.iso(held['start']), m.iso(held['end']), held['minutes'], held['sessions']) == (
+        '2026-12-09T14:29:00Z', '2026-12-09T16:40:00Z', 131, 3)
+    records = [[person('Anita Yellapu', '2026-12-09T13:49:00Z', '2026-12-09T13:52:00Z')],
+               [person('Fiona Solutions', '2026-12-09T14:29:00Z', '2026-12-09T16:40:00Z', email='host@fiona.example'),
+                person('Anita Yellapu', '2026-12-09T14:32:00Z', '2026-12-09T16:40:00Z')], []]
+    assert m.host_presence(sessions, records, held)['lateMinutes'] == 0
+    [anita] = m.score(m.attendance(sessions, records), held)
+    assert (anita['lateMinutes'], anita['earlyMinutes']) == (0, 0)
+    # A day with nothing but stray joins still shows when they were.
+    [stray] = m.group_classes(sessions[:1])
+    assert m.iso(stray['start']) == '2026-12-09T13:49:00Z'
+
+
+def test_different_names_are_never_guessed_to_be_one_person():
+    # 21 Dec: "anita" (twice) and "Anita Yellapu" are listed as Zoom recorded them; the admin decides.
+    sessions = [session('a', '2026-12-21T14:29:00Z', '2026-12-21T16:41:00Z', 132, count=14)]
+    records = [[person('anita', '2026-12-21T14:32:00Z', '2026-12-21T15:08:00Z'),
+                person('anita', '2026-12-21T15:08:00Z', '2026-12-21T15:40:00Z'),
+                person('Anita Yellapu', '2026-12-21T15:40:00Z', '2026-12-21T16:41:00Z'),
+                person('Nusrat\u2019s iPhone', '2026-12-21T14:35:00Z', '2026-12-21T15:00:00Z'),
+                person('nusrat', '2026-12-21T15:00:00Z', '2026-12-21T16:41:00Z')]]
+    people = {p['name']: p for p in m.attendance(sessions, records)}
+    assert sorted(people) == ['Anita Yellapu', 'Nusrat\u2019s iPhone', 'anita', 'nusrat']
+    assert (people['anita']['joins'], people['anita']['firstJoin']) == (2, '2026-12-21T14:32:00Z')
+    rows = m.register([{'people': [people['anita']]}, {'people': [people['Anita Yellapu']]}])
+    assert sorted(r['name'] for r in rows) == ['Anita Yellapu', 'anita']
+
+
+def test_learners_are_late_or_early_against_the_trainer_not_whoever_came_in_first():
+    # 15 Dec: a learner was in at 7:54 PM, the trainer came at 8:00 PM and left at 9:30 PM; one learner stayed on.
+    sessions = [session('a', '2026-12-15T14:24:00Z', '2026-12-15T16:30:00Z', 126, count=5)]
+    records = [[person('Fiona Solutions', '2026-12-15T14:30:00Z', '2026-12-15T16:00:00Z', email='host@fiona.example'),
+                person('Early Bird', '2026-12-15T14:24:00Z', '2026-12-15T16:30:00Z'),
+                person('nusrat', '2026-12-15T14:34:00Z', '2026-12-15T16:00:00Z'),
+                person('Late Comer', '2026-12-15T14:41:00Z', '2026-12-15T16:00:00Z'),
+                person('Went Early', '2026-12-15T14:30:00Z', '2026-12-15T15:49:00Z')]]
+    [held] = m.group_classes(sessions)
+    trainer = m.host_presence(sessions, records, held)
+    assert (trainer['lateMinutes'], trainer['earlyMinutes']) == (6, 30)  # the trainer against the class itself
+    people = {p['name']: p for p in m.score(m.attendance(sessions, records), held, trainer)}
+    flags = {name: (m.came_late(p), m.left_early(p), p['lateMinutes'], p['earlyMinutes']) for name, p in people.items()}
+    assert flags == {'Early Bird': (False, False, 0, 0), 'nusrat': (False, False, 4, 0),
+                     'Late Comer': (True, False, 11, 0), 'Went Early': (False, True, 0, 11)}
+    # A class the trainer never joined is measured from its own start and end.
+    alone = {p['name']: p for p in m.score(m.attendance(sessions, records[:0] + [records[0][1:]]), held, None)}
+    assert (alone['nusrat']['lateMinutes'], alone['nusrat']['earlyMinutes']) == (10, 30)
