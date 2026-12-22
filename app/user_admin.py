@@ -1,3 +1,4 @@
+import logging
 import re
 from typing import Annotated
 from .user_directory import UserStatus, directory, filter_users
@@ -12,6 +13,8 @@ from .models import User
 from .orm import unit_of_work
 from .trainee_access import TraineeProfile
 from .admin_activity import record_activity
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix='/api/lms/users', tags=['Users and roles'])
 LMS_ROLES = {'admin', 'trainee', 'trainer', 'reporter'}
@@ -304,6 +307,20 @@ class CreateBody(BaseModel):
         return value.lower()
 
 
+def send_welcome(user_id: str, name: str, email: str) -> str | None:
+    """Email a new account the same welcome as a CSV import: a link to set their own password.
+    Returns why it could not be sent, or None when sent. The account is kept either way."""
+    from .mail_transport import send_system_html
+    from .user_import import invitation
+    try:
+        ticket = management_write('POST', 'tickets/password-change', {'user_id': user_id})
+        send_system_html(email, 'Welcome to ARA Solutions', invitation(name, ticket['ticket'], email))
+        return None
+    except HTTPException as error:
+        log.warning('Welcome email for a new account was not sent: %s', error.detail)
+        return str(error.detail)
+
+
 @router.post('/create', dependencies=[Depends(require_permission('create:users'))])
 def create_user(body: CreateBody, principal: Annotated[Principal, Depends(authenticate)]):
     name = selected_role(body.roleId)
@@ -323,4 +340,6 @@ def create_user(body: CreateBody, principal: Annotated[Principal, Depends(authen
                 {'id': user_id, 'profile': body.profile.model_dump_json()})
         trainee_id = db.get(User, user_id).traineeId
         record_activity(db, principal, user_id, 'Account created', {'role': name}, orm=True)
-    return {'result': 'success', 'userId': user_id, 'traineeId': trainee_id if name == 'trainee' else None}
+    problem = send_welcome(user_id, display_name, body.email)
+    return {'result': 'success', 'userId': user_id, 'traineeId': trainee_id if name == 'trainee' else None,
+            'welcomeEmailSent': problem is None, 'welcomeEmailProblem': problem}
