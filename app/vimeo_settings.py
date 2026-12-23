@@ -32,7 +32,22 @@ def _stored() -> dict | None:
     if not row:
         return None
     secret = unseal(row['credentials'])
-    return {'token': secret.get('token', ''), 'domains': (row['settings'] or {}).get('domains', [])}
+    settings = row['settings'] or {}
+    return {'token': secret.get('token', ''), 'domains': settings.get('domains', []),
+            'maxVideos': settings.get('maxVideos')}
+
+
+def video_limit() -> int:
+    """How many videos this environment may keep in Vimeo; 0 means no limit.
+
+    Production leaves it unset. Dev keeps "maxVideos" in its own Vimeo settings row (or sets
+    VIMEO_MAX_VIDEOS), so testing never fills the Vimeo account production uses.
+    """
+    stored = (_stored() or {}).get('maxVideos')
+    for value in (stored, get_settings().vimeo_max_videos):
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return 0
 
 
 def vimeo_config() -> tuple[str, list[str]]:
@@ -77,6 +92,7 @@ def status(principal: Admin):
     except HTTPException as error:
         return {'connected': False, 'editable': editable, 'domains': domains, 'error': error.detail, 'source': source}
     return {'connected': True, 'editable': editable, 'source': source, 'domains': domains,
+            'maxVideos': video_limit(),
             'folderLayout': _root_prefix() + '<Zoom account> / <meeting topic> · <meeting ID>', **info}
 
 
@@ -97,7 +113,8 @@ def _save(principal: Principal, token: str, domains: list[str]):
             raise HTTPException(409, 'Vimeo settings storage has not been enabled for this environment')
         db.execute('''INSERT INTO "IntegrationCredential" (provider,credentials,settings,"updatedBy","updatedAt")
             VALUES ('vimeo',%s,jsonb_build_object('domains',%s::jsonb),%s,now())
-            ON CONFLICT (provider) DO UPDATE SET credentials=EXCLUDED.credentials,settings=EXCLUDED.settings,
+            ON CONFLICT (provider) DO UPDATE SET credentials=EXCLUDED.credentials,
+              settings=COALESCE("IntegrationCredential".settings,'{}'::jsonb) || EXCLUDED.settings,
               "updatedBy"=EXCLUDED."updatedBy","updatedAt"=now()''',
             (seal({'token': token}), __import__('json').dumps(domains), principal.subject))
 

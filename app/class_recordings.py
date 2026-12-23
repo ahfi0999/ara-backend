@@ -13,6 +13,7 @@ import hmac
 import re
 import logging
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Annotated
 from uuid import uuid4
 import httpx
@@ -248,6 +249,11 @@ def table_ready(db) -> bool:
 LAST_SYNC: dict = {}  # when the last check ran and what it did (shown on Setup -> Vimeo)
 
 
+# Rows whose video takes space in Vimeo now: copying, or copied and not deleted there.
+IN_VIMEO = '''(status='UPLOADING' OR ("vimeoUri" IS NOT NULL AND status<>'DELETED'
+    AND error IS DISTINCT FROM 'Deleted in Vimeo'))'''
+
+
 def sync_recordings(limit: int | None = None) -> dict:
     """Find new recordings, start Vimeo copies, and finish ones Vimeo has processed."""
     summary = _sync(limit)
@@ -258,12 +264,16 @@ def sync_recordings(limit: int | None = None) -> dict:
 
 
 def _sync(limit: int | None) -> dict:
-    summary = {'accounts': 0, 'found': 0, 'started': 0, 'ready': 0, 'failed': 0, 'errors': []}
+    began = monotonic()
+    summary = {'accounts': 0, 'found': 0, 'started': 0, 'ready': 0, 'failed': 0, 'named': 0, 'held': 0,
+               'errors': []}
     with lms_connection() as db:
         if not table_ready(db):
             raise HTTPException(409, 'Class recordings have not been enabled for this environment')
         accounts = db.execute('''SELECT id,label FROM "ZoomAccount" WHERE status='CONNECTED' ''').fetchall()
     vimeo_token()  # nothing is claimed until Vimeo is configured
+    from .vimeo_settings import video_limit
+    cap = video_limit()  # 0 in production; dev keeps only a couple of test videos in Vimeo
     for account in accounts:
         summary['accounts'] += 1
         try:
@@ -290,10 +300,15 @@ def _sync(limit: int | None) -> dict:
                     (uuid4().hex, account['id'], meeting['uuid'], str(meeting.get('id')), topic, started,
                      meeting.get('duration'), session['id'] if session else None,
                      session['trainingBatchId'] if session else None))
-                # Claim atomically: a new recording, or a failed copy to retry. "Not a class" stays out.
-                claimed = db.execute('''UPDATE "ClassRecording" SET status='UPLOADING',error=NULL,"updatedAt"=now()
-                    WHERE "meetingUuid"=%s AND "vimeoUri" IS NULL
-                      AND status IN ('WAITING','FAILED') RETURNING id''', (meeting['uuid'],)).fetchone()
+                # Claim atomically: a new recording, or a failed copy to retry. "Not a class" stays out,
+                # and so does everything once this environment holds its Vimeo limit.
+                claimed = db.execute(f'''UPDATE "ClassRecording" SET status='UPLOADING',error=NULL,"updatedAt"=now()
+                    WHERE "meetingUuid"=%s AND "vimeoUri" IS NULL AND status IN ('WAITING','FAILED')
+                      AND (%s=0 OR (SELECT count(*) FROM "ClassRecording" WHERE {IN_VIMEO}) < %s)
+                    RETURNING id''', (meeting['uuid'], cap, cap)).fetchone()
+                if not claimed and cap and db.execute('''SELECT 1 FROM "ClassRecording" WHERE "meetingUuid"=%s
+                        AND "vimeoUri" IS NULL AND status IN ('WAITING','FAILED')''', (meeting['uuid'],)).fetchone():
+                    summary['held'] += 1
             if not claimed:
                 continue
             sep = '&' if '?' in file['download_url'] else '?'
@@ -314,6 +329,8 @@ def _sync(limit: int | None) -> dict:
                     db.execute('''UPDATE "ClassRecording" SET status='FAILED',error=%s,"updatedAt"=now() WHERE id=%s''',
                                (str(error.detail)[:500], claimed['id']))
                 summary['failed'] += 1
+    if summary['held']:
+        summary['errors'].insert(0, f"Not copied: this environment keeps at most {cap} videos in Vimeo")
     # Vimeo processing: mark finished copies ready.
     with lms_connection() as db:
         pending = db.execute('''SELECT id,"vimeoUri" FROM "ClassRecording" WHERE status='PROCESSING' ''').fetchall()
@@ -335,6 +352,12 @@ def _sync(limit: int | None) -> dict:
                     "updatedAt"=now() WHERE id=%s''', (item['id'],))
                 summary['failed'] += 1
     reconcile_vimeo(summary)
+    # Suggested names for the "Add link" picker (Setup -> AI), a few per run and only while time is left.
+    try:
+        from .topic_suggestions import name_recordings
+        summary['named'] = name_recordings(deadline=began + 25)
+    except Exception as error:  # naming must never stop the copies
+        summary['errors'].append(f"Naming: {getattr(error, 'detail', type(error).__name__)}")
     return summary
 
 
@@ -542,21 +565,24 @@ def lesson_recordings(program_id: int, principal: Annotated[Principal, Depends(a
     narrows them by Zoom account, then date. Assigned trainers: only ready recordings already
     shared with one of this course's batches (same rule as editing the course).
     """
+    from .topic_suggestions import names_ready
     from .trainer_scope import course_editor
     with lms_connection() as db:
         role = course_editor(db, principal, program_id)
         if not table_ready(db):
             return {'items': []}
+        # What each class was about, suggested by AI from its captions (Setup -> AI), when known.
+        named = ',nullif(r."aiTitle",\'\') AS "aiTitle"' if names_ready(db) else ',NULL AS "aiTitle"'
         if role == 'admin':
-            items = db.execute(f'''SELECT {_FIELDS},r."zoomAccountId" {_JOINS} WHERE r.status NOT IN ('IGNORED','DELETED')
+            items = db.execute(f'''SELECT {_FIELDS},r."zoomAccountId"{named} {_JOINS} WHERE r.status NOT IN ('IGNORED','DELETED')
                 AND r.error IS DISTINCT FROM 'Deleted in Vimeo'
                 ORDER BY r."recordedAt" DESC LIMIT 1000''').fetchall()
-            return {'items': [{k: item[k] for k in ('id', 'topic', 'recordedAt', 'durationMinutes', 'batchName',
+            return {'items': [{k: item.get(k) for k in ('id', 'topic', 'aiTitle', 'recordedAt', 'durationMinutes', 'batchName',
                                                      'status', 'zoomAccountId', 'zoomAccount')}
                                | {'playerUrl': item['playerUrl'] if item['status'] == 'READY' else None}
                                for item in items]}
-        items = db.execute(f'''SELECT {_FIELDS} {_JOINS} WHERE r.status='READY' AND r."playerUrl" IS NOT NULL
+        items = db.execute(f'''SELECT {_FIELDS}{named} {_JOINS} WHERE r.status='READY' AND r."playerUrl" IS NOT NULL
             AND b."trainingProgramId"=%s
             ORDER BY b.name, r."recordedAt" DESC LIMIT 500''', (program_id,)).fetchall()
-    return {'items': [{k: item[k] for k in ('id', 'topic', 'recordedAt', 'durationMinutes', 'batchName', 'playerUrl')}
+    return {'items': [{k: item.get(k) for k in ('id', 'topic', 'aiTitle', 'recordedAt', 'durationMinutes', 'batchName', 'playerUrl')}
                       for item in items]}

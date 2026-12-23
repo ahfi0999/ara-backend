@@ -32,7 +32,6 @@ from .user_import import router as user_import_router
 from .zoom_api import router as zoom_router
 from .zoom_webhook import router as zoom_webhook_router
 from .zoom_attendance import router as zoom_attendance_router
-from .ai_helper import router as ai_helper_router
 from sqlalchemy.exc import OperationalError as SAOperationalError, TimeoutError as SATimeoutError
 
 
@@ -64,6 +63,10 @@ from .class_recordings import router as class_recordings_router
 app.include_router(class_recordings_router)
 from .vimeo_settings import router as vimeo_settings_router
 app.include_router(vimeo_settings_router)
+from .ai_provider import router as ai_provider_router
+app.include_router(ai_provider_router)
+from .topic_suggestions import router as topic_suggestions_router
+app.include_router(topic_suggestions_router)
 from .batch_classes import router as batch_classes_router
 app.include_router(batch_classes_router)
 app.include_router(admin_activity_router)
@@ -97,7 +100,6 @@ app.include_router(user_import_router)
 app.include_router(zoom_router)
 app.include_router(zoom_webhook_router)
 app.include_router(zoom_attendance_router)
-app.include_router(ai_helper_router)
 
 
 @app.exception_handler(RequestValidationError)
