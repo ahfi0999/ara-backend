@@ -1,4 +1,4 @@
-"""Admin -> Setup -> AI: the AI provider the LMS uses (topic name suggestions and Fiona AI).
+"""Admin -> Setup -> AI: the AI provider the LMS uses for topic name suggestions.
 
 Any provider can be used. Claude (Anthropic) has its own API; GPT (OpenAI), Groq and most others
 share the OpenAI request style, so "Other" only needs the provider's API address. The key is stored
@@ -29,7 +29,7 @@ PROVIDERS = {
     'groq': {'label': 'Groq', 'base': 'https://api.groq.com/openai/v1', 'keysUrl': 'https://console.groq.com/keys'},
     'other': {'label': 'Other (OpenAI-compatible)', 'base': '', 'keysUrl': ''},
 }
-LEGACY_MODEL = 'gpt-4'  # the model the settings-file OpenAI key has always used for Fiona AI
+LEGACY_MODEL = 'gpt-4'  # the model used with an OpenAI key from the backend settings file
 # Model names that only embed, transcribe, speak, draw or moderate: they cannot write a topic name.
 NOT_TEXT = ('embed', 'whisper', 'tts', 'dall-e', 'moderation', 'davinci', 'babbage', 'transcri', 'audio',
             'realtime', 'image', 'guard', 'search', 'sora', 'speech')

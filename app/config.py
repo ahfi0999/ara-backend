@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     # Optional top-level Vimeo folder for this environment's copies (e.g. "LMS dev"), so a test
     # environment sharing the Vimeo account keeps its videos apart. Empty: account folders at the top.
     vimeo_root_folder: str = ''
+    # Most videos this environment may keep in Vimeo; 0 means no limit (production). A test environment
+    # sets it (or "maxVideos" in its Vimeo settings row) so it never fills the account production uses.
+    vimeo_max_videos: int = 0
     openai_api_key: str = ''
     cron_secret: str = ''
 

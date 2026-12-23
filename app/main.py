@@ -32,7 +32,6 @@ from .user_import import router as user_import_router
 from .zoom_api import router as zoom_router
 from .zoom_webhook import router as zoom_webhook_router
 from .zoom_attendance import router as zoom_attendance_router
-from .ai_helper import router as ai_helper_router
 from sqlalchemy.exc import OperationalError as SAOperationalError, TimeoutError as SATimeoutError
 
 
@@ -101,7 +100,6 @@ app.include_router(user_import_router)
 app.include_router(zoom_router)
 app.include_router(zoom_webhook_router)
 app.include_router(zoom_attendance_router)
-app.include_router(ai_helper_router)
 
 
 @app.exception_handler(RequestValidationError)

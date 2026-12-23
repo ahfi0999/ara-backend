@@ -5,6 +5,14 @@ import pytest
 from app.main import app
 from app.auth import authenticate, Principal
 from app import class_recordings as m
+from app import vimeo_settings
+from app.vimeo_settings import video_limit as real_video_limit
+
+
+@pytest.fixture(autouse=True)
+def no_vimeo_limit(monkeypatch):
+    """Like production: no limit on Vimeo copies, and no database read to find out."""
+    monkeypatch.setattr(vimeo_settings, 'video_limit', lambda: 0)
 
 
 def test_best_file_prefers_screen_with_speaker_and_waits_for_zoom():
@@ -147,6 +155,46 @@ def test_sync_copies_recordings_without_a_batch(monkeypatch):
     claim = next(sql for sql, _ in log if "SET status='UPLOADING'" in sql)
     assert 'trainingBatchId' not in claim  # a batch is no longer needed to copy
     assert "status IN ('WAITING','FAILED')" in claim  # "Not a class" (IGNORED) is never copied
+
+
+def test_dev_stops_copying_at_its_vimeo_limit(monkeypatch):
+    log = []
+    monkeypatch.setattr(m, 'lms_connection', _fake_db({
+        'to_regclass': [{'n': '"ClassRecording"'}],
+        'FROM "ZoomAccount"': [{'id': 'acc1', 'label': 'Fiona Solutions'}],
+        'SET status=\'UPLOADING\'': [],  # the database refuses the claim: the limit is reached
+        'SELECT 1 FROM "ClassRecording"': [{'waiting': 1}],
+    }, log))
+    monkeypatch.setattr(vimeo_settings, 'video_limit', lambda: 2)
+    monkeypatch.setattr(m, 'vimeo_token', lambda: 'token')
+    monkeypatch.setattr(m, 'match_session', lambda *a: None)
+    monkeypatch.setattr(m, 'match_by_code', lambda *a: None)
+    meeting = {'uuid': 'u1', 'id': 123, 'topic': 'Class', 'start_time': '2026-12-18T14:30:00Z', 'duration': 60,
+               'recording_files': [{'file_type': 'MP4', 'recording_type': 'speaker_view',
+                                    'download_url': 'https://zoom.us/d/1', 'status': 'completed'}]}
+    monkeypatch.setattr(m, 'list_recordings', lambda account_id: ([meeting], 'zoom-token'))
+    pulled = []
+    monkeypatch.setattr(m, 'vimeo_pull', lambda link, name: pulled.append(name))
+    monkeypatch.setattr(m, 'reconcile_vimeo', lambda summary: None)
+    summary = m.sync_recordings()
+    assert pulled == [] and summary['started'] == 0 and summary['held'] == 1
+    assert summary['errors'][0] == 'Not copied: this environment keeps at most 2 videos in Vimeo'
+    claim, params = next((sql, p) for sql, p in log if "SET status='UPLOADING'" in sql)
+    assert 'SELECT count(*) FROM "ClassRecording"' in claim and params == ('u1', 2, 2)
+
+
+def test_video_limit_comes_from_dev_settings_and_production_has_none(monkeypatch):
+    from app.config import Settings
+    monkeypatch.setattr(vimeo_settings, 'get_settings', lambda: Settings(_env_file=None))
+    monkeypatch.setattr(vimeo_settings, '_stored', lambda: {'token': 't', 'domains': [], 'maxVideos': None})
+    assert real_video_limit() == 0  # production: no limit
+    monkeypatch.setattr(vimeo_settings, '_stored', lambda: {'token': 't', 'domains': [], 'maxVideos': 2})
+    assert real_video_limit() == 2
+    monkeypatch.setattr(vimeo_settings, '_stored', lambda: None)
+    monkeypatch.setattr(vimeo_settings, 'get_settings', lambda: Settings(_env_file=None, vimeo_max_videos=1))
+    assert real_video_limit() == 1
+    monkeypatch.setattr(vimeo_settings, '_stored', lambda: {'token': 't', 'domains': [], 'maxVideos': 'lots'})
+    assert real_video_limit() == 1  # a broken value never removes the limit
 
 
 def test_file_video_nests_account_folders_under_the_root_folder(monkeypatch):
