@@ -3,8 +3,7 @@
 Any provider can be used. Claude (Anthropic) has its own API; GPT (OpenAI), Groq and most others
 share the OpenAI request style, so "Other" only needs the provider's API address. The key is stored
 sealed in "IntegrationCredential" (provider 'ai') and is never sent back to the browser. Until an
-admin connects one, the OpenAI key from the backend settings file is used, as before.
-Prompts and answers are never logged.
+admin connects a provider, the AI features stay off. Prompts and answers are never logged.
 """
 import ipaddress
 import json
@@ -14,7 +13,6 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from .auth import Principal, require_permission
-from .config import get_settings
 from .database import lms_connection
 from .zoom_security import seal, unseal
 
@@ -29,7 +27,6 @@ PROVIDERS = {
     'groq': {'label': 'Groq', 'base': 'https://api.groq.com/openai/v1', 'keysUrl': 'https://console.groq.com/keys'},
     'other': {'label': 'Other (OpenAI-compatible)', 'base': '', 'keysUrl': ''},
 }
-LEGACY_MODEL = 'gpt-4'  # the model used with an OpenAI key from the backend settings file
 # Model names that only embed, transcribe, speak, draw or moderate: they cannot write a topic name.
 NOT_TEXT = ('embed', 'whisper', 'tts', 'dall-e', 'moderation', 'davinci', 'babbage', 'transcri', 'audio',
             'realtime', 'image', 'guard', 'search', 'sora', 'speech')
@@ -51,13 +48,10 @@ def _stored() -> dict | None:
 
 
 def ai_config() -> dict | None:
-    """The provider, model and key to use: Admin -> Setup -> AI first, else the settings-file OpenAI key."""
+    """The provider, model and key an admin connected in Setup -> AI; None until then."""
     stored = _stored()
     if stored and stored['key'] and stored['provider'] in PROVIDERS and stored['model']:
         return {**stored, 'source': 'admin'}
-    key = get_settings().openai_api_key.strip()
-    if key:
-        return {'provider': 'openai', 'model': LEGACY_MODEL, 'baseUrl': '', 'key': key, 'source': 'settings file'}
     return None
 
 

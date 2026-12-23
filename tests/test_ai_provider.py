@@ -1,6 +1,5 @@
 """Admin -> Setup -> AI: any provider, the key never leaves the server, and it must work before it is saved."""
 from contextlib import contextmanager
-from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -72,13 +71,11 @@ def test_provider_errors_are_explained_without_echoing_the_request(monkeypatch):
         m.complete('s', 'p', config=config)
 
 
-def test_settings_file_key_is_used_until_an_admin_connects_one(monkeypatch):
+def test_ai_is_off_until_an_admin_connects_a_provider(monkeypatch):
     monkeypatch.setattr(m, '_stored', lambda: None)
-    monkeypatch.setattr(m, 'get_settings', lambda: SimpleNamespace(openai_api_key=''))
-    assert m.ai_config() is None
-    monkeypatch.setattr(m, 'get_settings', lambda: SimpleNamespace(openai_api_key='legacy-key'))
-    assert m.ai_config() == {'provider': 'openai', 'model': 'gpt-4', 'baseUrl': '', 'key': 'legacy-key',
-                             'source': 'settings file'}
+    assert m.ai_config() is None  # an OPENAI_API_KEY left in the server settings is not used
+    monkeypatch.setattr(m, '_stored', lambda: {'provider': 'anthropic', 'model': '', 'baseUrl': '', 'key': KEY})
+    assert m.ai_config() is None  # half a setup is no setup
     monkeypatch.setattr(m, '_stored', lambda: {'provider': 'anthropic', 'model': 'claude-x', 'baseUrl': '', 'key': KEY})
     assert m.ai_config()['provider'] == 'anthropic' and m.ai_config()['source'] == 'admin'
 
@@ -109,7 +106,6 @@ def _client(monkeypatch, stored=None):
         yield Db()
     monkeypatch.setattr(m, 'lms_connection', connection)
     monkeypatch.setattr(m, '_stored', lambda: stored)
-    monkeypatch.setattr(m, 'get_settings', lambda: SimpleNamespace(openai_api_key=''))
     monkeypatch.setattr(m, 'seal', lambda value: 'sealed:' + value['key'])
     app = FastAPI(); app.include_router(m.router)
     app.dependency_overrides[authenticate] = lambda: ADMIN
